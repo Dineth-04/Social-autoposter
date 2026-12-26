@@ -46,6 +46,31 @@ function parseCsvList(raw) {
     .filter(Boolean);
 }
 
+function parseBoolean(raw, fallback = false, keyName = '') {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+  if (['false', '0', 'no', 'off'].includes(normalized)) return false;
+  throw new Error(`Invalid configuration: ${keyName} must be true or false.`);
+}
+
+function parseOptionalDate(raw, keyName) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return null;
+  }
+  const val = String(raw).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+    throw new Error(`Invalid configuration: ${keyName} must use YYYY-MM-DD format.`);
+  }
+  const parsed = new Date(`${val}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(`Invalid configuration: ${keyName} is not a valid calendar date.`);
+  }
+  return val;
+}
+
 /**
  * Loads and validates configuration from an environment map.
  * Throws a clear error listing missing keys without printing any secret values.
@@ -76,6 +101,30 @@ export function loadConfig(env = process.env) {
     'POST_COOLDOWN_MS'
   );
   const timezone = (env.TIMEZONE || 'Asia/Colombo').trim();
+  const requireConfirmation = parseBoolean(
+    env.REQUIRE_CONFIRMATION,
+    false,
+    'REQUIRE_CONFIRMATION'
+  );
+  const confirmTimeoutMin = parsePositiveInt(
+    env.CONFIRM_TIMEOUT_MIN,
+    5,
+    'CONFIRM_TIMEOUT_MIN'
+  );
+  const retryCacheHours = parsePositiveInt(
+    env.RETRY_CACHE_HOURS,
+    24,
+    'RETRY_CACHE_HOURS'
+  );
+  const tokenWarnDays = parsePositiveInt(
+    env.TOKEN_WARN_DAYS,
+    7,
+    'TOKEN_WARN_DAYS'
+  );
+  const linkedinTokenIssuedAt = parseOptionalDate(
+    env.LINKEDIN_TOKEN_ISSUED_AT,
+    'LINKEDIN_TOKEN_ISSUED_AT'
+  );
 
   // Validate timezone early so node-cron / Intl never fails silently later
   try {
@@ -98,8 +147,15 @@ export function loadConfig(env = process.env) {
       targetGroupId: env.TARGET_GROUP_ID.trim(),
       targetChannelId: env.TARGET_CHANNEL_ID.trim(),
       allowedSenders: Object.freeze(parseCsvList(env.ALLOWED_SENDERS)),
+      adminSenders: Object.freeze(parseCsvList(env.ADMIN_SENDERS)),
       postCooldownMs,
       authDir,
+    }),
+    workflow: Object.freeze({
+      requireConfirmation,
+      confirmTimeoutMin,
+      retryCacheHours,
+      tokenWarnDays,
     }),
     cloudinary: Object.freeze({
       cloudName: env.CLOUDINARY_CLOUD_NAME.trim(),
@@ -111,11 +167,14 @@ export function loadConfig(env = process.env) {
       igUserId: env.IG_USER_ID.trim(),
       pageAccessToken: env.META_PAGE_ACCESS_TOKEN.trim(),
       apiVersion: (env.META_API_VERSION || 'v27.0').trim(),
+      appId: (env.META_APP_ID || '').trim(),
+      appSecret: (env.META_APP_SECRET || '').trim(),
     }),
     linkedin: Object.freeze({
       accessToken: env.LINKEDIN_ACCESS_TOKEN.trim(),
       personUrn: env.LINKEDIN_PERSON_URN.trim(),
       apiVersion: (env.LINKEDIN_API_VERSION || '202611').trim(),
+      tokenIssuedAt: linkedinTokenIssuedAt,
     }),
     timezone,
     maxImageMb,

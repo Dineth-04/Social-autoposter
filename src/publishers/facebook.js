@@ -1,6 +1,7 @@
 import { redact, safeErrorMessage } from '../logger.js';
 
 const REQUEST_TIMEOUT_MS = 25_000;
+const PUBLISH_TIMEOUT_MS = 60_000;
 const FB_MAX_CAPTION_LENGTH = 63_206;
 
 function truncateCaption(text, maxLen) {
@@ -47,7 +48,7 @@ export async function publishToFacebook({ imageUrl, caption = '', metaConfig }) 
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(PUBLISH_TIMEOUT_MS),
     });
 
     const data = await response.json().catch(() => null);
@@ -60,25 +61,138 @@ export async function publishToFacebook({ imageUrl, caption = '', metaConfig }) 
       };
     }
 
-    const publishedId =
-      typeof data?.post_id === 'string' && data.post_id
-        ? data.post_id
-        : typeof data?.id === 'string' && data.id
-          ? data.id
-          : null;
+    const photoId = typeof data?.id === 'string' && data.id ? data.id : null;
+    const postId = typeof data?.post_id === 'string' && data.post_id ? data.post_id : null;
+    const remoteId = postId || photoId;
 
-    if (!publishedId) {
+    if (!remoteId) {
       return {
         ok: false,
         error: 'Facebook API returned an unexpected response shape (missing post id).',
       };
     }
 
-    return { ok: true, id: publishedId };
+    return {
+      ok: true,
+      id: remoteId,
+      remoteId,
+      extra: photoId ? { photoId } : {},
+    };
   } catch (err) {
     return {
       ok: false,
       error: `Facebook publish error: ${safeErrorMessage(redact(err))}`,
+    };
+  }
+}
+
+/**
+ * Deletes a Facebook Page post by its page_post_id (or photo ID fallback).
+ * Treats { success: true } as ok.
+ */
+export async function deleteFacebookPost(pagePostId, metaConfig) {
+  try {
+    const pageAccessToken = metaConfig?.pageAccessToken || process.env.META_PAGE_ACCESS_TOKEN;
+    const apiVersion = metaConfig?.apiVersion || process.env.META_API_VERSION || 'v27.0';
+
+    if (!pageAccessToken) {
+      return { ok: false, error: 'Missing META_PAGE_ACCESS_TOKEN.' };
+    }
+    if (!pagePostId || typeof pagePostId !== 'string') {
+      return { ok: false, error: 'Missing Facebook post ID (remoteId).' };
+    }
+
+    const endpoint =
+      `https://graph.facebook.com/${encodeURIComponent(apiVersion)}` +
+      `/${encodeURIComponent(pagePostId.trim())}`;
+
+    const response = await fetch(endpoint, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${pageAccessToken}`,
+      },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = data?.error?.message || `HTTP ${response.status}`;
+      return {
+        ok: false,
+        error: `Facebook delete failed: ${safeErrorMessage(redact(detail))}`,
+      };
+    }
+
+    if (data?.success === true) {
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      error: 'Facebook delete did not return { success: true }.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Facebook delete error: ${safeErrorMessage(redact(err))}`,
+    };
+  }
+}
+
+/**
+ * Edits the caption/message of an existing Facebook Page post.
+ */
+export async function editFacebookPostCaption(pagePostId, newCaption, metaConfig) {
+  try {
+    const pageAccessToken = metaConfig?.pageAccessToken || process.env.META_PAGE_ACCESS_TOKEN;
+    const apiVersion = metaConfig?.apiVersion || process.env.META_API_VERSION || 'v27.0';
+
+    if (!pageAccessToken) {
+      return { ok: false, error: 'Missing META_PAGE_ACCESS_TOKEN.' };
+    }
+    if (!pagePostId || typeof pagePostId !== 'string') {
+      return { ok: false, error: 'Missing Facebook post ID (remoteId).' };
+    }
+
+    const endpoint =
+      `https://graph.facebook.com/${encodeURIComponent(apiVersion)}` +
+      `/${encodeURIComponent(pagePostId.trim())}`;
+
+    const body = new URLSearchParams({
+      message: truncateCaption(String(newCaption || ''), FB_MAX_CAPTION_LENGTH),
+    });
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pageAccessToken}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(PUBLISH_TIMEOUT_MS),
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = data?.error?.message || `HTTP ${response.status}`;
+      return {
+        ok: false,
+        error: `Facebook edit failed: ${safeErrorMessage(redact(detail))}`,
+      };
+    }
+
+    if (data?.success === true) {
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      error: 'Facebook edit did not return { success: true } (note: photo posts may restrict edits).',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Facebook edit error: ${safeErrorMessage(redact(err))}`,
     };
   }
 }

@@ -19,6 +19,8 @@
   </header>
 
   <main class="container">
+    <div id="token-health-banner" class="alert token-banner hidden" role="status"></div>
+
     <div id="offline-banner" class="alert offline hidden" role="alert">
       Server is offline or unreachable. Retrying automatically every 15 seconds...
     </div>
@@ -62,6 +64,13 @@
       <div class="panel-header">
         <h2 id="posts-heading">Recent Posts</h2>
         <span class="meta-text">Auto-refreshes every 15s</span>
+      </div>
+      <div id="filter-chips" class="chip-row" role="group" aria-label="Filter posts by status">
+        <button class="chip active" type="button" data-filter="all" aria-pressed="true">All</button>
+        <button class="chip" type="button" data-filter="completed" aria-pressed="false">Completed</button>
+        <button class="chip" type="button" data-filter="attention" aria-pressed="false">Partial/Failed</button>
+        <button class="chip" type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
+        <button class="chip" type="button" data-filter="closed" aria-pressed="false">Cancelled/Deleted</button>
       </div>
       <div id="posts-list" class="item-list">
         <p class="empty-state">Loading posts...</p>

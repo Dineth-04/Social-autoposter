@@ -1,3 +1,4 @@
+import https from 'node:https';
 import { redact, safeErrorMessage } from '../logger.js';
 
 const REQUEST_TIMEOUT_MS = 25_000;
@@ -138,11 +139,113 @@ export async function publishToInstagram({ imageUrl, caption = '', metaConfig })
       };
     }
 
-    return { ok: true, id: publishData.id };
+    return {
+      ok: true,
+      id: publishData.id,
+      remoteId: publishData.id,
+      extra: {},
+    };
   } catch (err) {
     return {
       ok: false,
       error: `Instagram publish error: ${safeErrorMessage(redact(err))}`,
+    };
+  }
+}
+
+/**
+ * Sends a DELETE request over IPv4 ONLY (family: 4) using Node.js https module
+ * to avoid Meta's IPv6 routing subcode 2207085 error.
+ */
+function deleteJsonIPv4(urlString, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlString);
+    const req = https.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'DELETE',
+        family: 4,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try {
+            json = text ? JSON.parse(text) : null;
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode || 0, data: json });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out after 25s.'));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Deletes an Instagram media object by igMediaId.
+ * Forces IPv4 (family: 4) to avoid Meta error subcode 2207085 on IPv6 routes.
+ */
+export async function deleteInstagramMedia(igMediaId, metaConfig) {
+  try {
+    const pageAccessToken = metaConfig?.pageAccessToken || process.env.META_PAGE_ACCESS_TOKEN;
+    const apiVersion = metaConfig?.apiVersion || process.env.META_API_VERSION || 'v27.0';
+
+    if (!pageAccessToken) {
+      return { ok: false, error: 'Missing META_PAGE_ACCESS_TOKEN.' };
+    }
+    if (!igMediaId || typeof igMediaId !== 'string') {
+      return { ok: false, error: 'Missing Instagram media ID (remoteId).' };
+    }
+
+    const endpoint =
+      `https://graph.facebook.com/${encodeURIComponent(apiVersion)}` +
+      `/${encodeURIComponent(igMediaId.trim())}`;
+
+    const { status, data } = await deleteJsonIPv4(
+      endpoint,
+      { Authorization: `Bearer ${pageAccessToken}` },
+      REQUEST_TIMEOUT_MS
+    );
+
+    if (status < 200 || status >= 300) {
+      const detail = data?.error?.message || `HTTP ${status}`;
+      if (/instagram_manage_contents/i.test(detail)) {
+        return {
+          ok: false,
+          error: 'Missing permission: enable "instagram_manage_contents" in Meta App settings and regenerate META_PAGE_ACCESS_TOKEN.',
+        };
+      }
+      return {
+        ok: false,
+        error: `Instagram delete failed: ${safeErrorMessage(redact(detail))}`,
+      };
+    }
+
+    if (data?.success === true) {
+      return { ok: true };
+    }
+
+    return {
+      ok: false,
+      error: 'Instagram delete did not return { success: true }.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Instagram delete error: ${safeErrorMessage(redact(err))}`,
     };
   }
 }

@@ -18,7 +18,7 @@ async function main() {
   try {
     uploaded = await uploadTempFlyer(imageBuffer, meta.mime);
     const result = await publishToInstagram({
-      imageUrl: uploaded.secureUrl,
+      imageUrl: uploaded.instagramUrl || uploaded.secureUrl,
       caption,
     });
     console.log('Instagram test result:', JSON.stringify(redact(result), null, 2));

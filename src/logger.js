@@ -31,6 +31,7 @@ const KNOWN_SECRET_ENV_KEYS = [
   'CLOUDINARY_API_KEY',
   'CLOUDINARY_API_SECRET',
   'META_PAGE_ACCESS_TOKEN',
+  'META_APP_SECRET',
   'LINKEDIN_ACCESS_TOKEN',
 ];
 
@@ -68,7 +69,7 @@ function redactString(input) {
 
   // Inline key=value or "key":"value" secrets
   out = out.replace(
-    /(["']?(?:api_?secret|api_?key|access_?token|password|media_?key|client_?secret)["']?\s*[:=]\s*["']?)[^"',\s}&]+/gi,
+    /(["']?(?:api_?secret|app_?secret|api_?key|access_?token|password|media_?key|client_?secret)["']?\s*[:=]\s*["']?)[^"',\s}&]+/gi,
     `$1${REDACTED}`
   );
 

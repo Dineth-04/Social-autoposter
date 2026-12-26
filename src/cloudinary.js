@@ -3,8 +3,8 @@ import { v2 as cloudinary } from 'cloudinary';
 import { logger, redact, safeErrorMessage } from './logger.js';
 
 const TEMP_FOLDER = 'csess-temp-flyers';
-const PAD_BACKGROUND = '#1e2024'; // Subtle neutral dark-gray background for padded aspect ratios
-const UPLOAD_TIMEOUT_MS = 25_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
+const DELETE_TIMEOUT_MS = 25_000;
 
 let configured = false;
 
@@ -39,16 +39,56 @@ function ensureConfigured() {
 }
 
 /**
+ * Builds the Instagram-compatible HTTPS delivery URL from an uploaded publicId.
+ * - If the flyer already fits [4:5, 1.91:1], delivers it UNMODIFIED (no borders, full res).
+ * - If taller than 4:5 (e.g. 9:16 or 3:4) or wider than 1.91:1, pads using
+ *   Cloudinary's seamless edge-matching background ("auto") instead of harsh gray bars.
+ * - Keeps crisp sRGB JPEG at quality 100 (capped at 2048px wide for FB/IG).
+ */
+export function buildInstagramUrl(publicId, { width, height } = {}) {
+  ensureConfigured();
+  const hasDims = Number(width) > 0 && Number(height) > 0;
+  const ar = hasDims ? Number(width) / Number(height) : null;
+
+  const transformation = [];
+  if (ar !== null && ar < 0.8) {
+    // Softly blurred self-background eliminates harsh white/gray bars while keeping 100% of flyer text
+    transformation.push({ aspect_ratio: '4:5', crop: 'pad', background: 'blurred:1000:100' });
+  } else if (ar !== null && ar > 1.91) {
+    transformation.push({ aspect_ratio: '191:100', crop: 'pad', background: 'blurred:1000:100' });
+  } else if (ar === null) {
+    transformation.push(
+      { if: 'ar_lt_0.8' },
+      { aspect_ratio: '4:5', crop: 'pad', background: 'blurred:1000:100' },
+      { if: 'end' },
+      { if: 'ar_gt_1.91' },
+      { aspect_ratio: '191:100', crop: 'pad', background: 'blurred:1000:100' },
+      { if: 'end' }
+    );
+  }
+
+  // Send a crisp, un-recompressed sRGB JPEG (1440px max for IG; IG scales to 1080px internally)
+  transformation.push({ width: 1440, crop: 'limit' });
+  transformation.push({ quality: 100, fetch_format: 'jpg', color_space: 'srgb' });
+
+  return cloudinary.url(publicId, {
+    secure: true,
+    resource_type: 'image',
+    format: 'jpg',
+    transformation,
+  });
+}
+
+/**
  * Uploads an approved image buffer strictly in memory (never writes temp files to disk)
  * to Cloudinary folder "csess-temp-flyers" with a random UUID public_id.
  *
- * Transformation rules:
- * - Force HTTPS delivery & sRGB-compatible JPEG format
- * - Ensure aspect ratio is within Instagram's accepted range [4:5 (0.8), 1.91:1]
- *   using pad mode with a subtle neutral background so tall 9:16 or 3:4 flyers
- *   never fail Instagram's API or lose text.
+ * Keeps the ORIGINAL full-resolution upload untouched so:
+ * - Facebook receives `secureUrl` (zero borders, full original quality!).
+ * - Instagram receives `instagramUrl` (unpadded when within 4:5–1.91:1, or seamlessly
+ *   edge-matched auto-pad ONLY when required by Instagram's aspect-ratio cap).
  *
- * Returns { secureUrl, publicId }.
+ * Returns { secureUrl, instagramUrl, publicId, width, height }.
  */
 export async function uploadTempFlyer(imageBuffer, mimeType = 'image/jpeg') {
   ensureConfigured();
@@ -73,26 +113,14 @@ export async function uploadTempFlyer(imageBuffer, mimeType = 'image/jpeg') {
       overwrite: true,
       unique_filename: false,
       timeout: UPLOAD_TIMEOUT_MS,
-      transformation: [
-        // Tall flyers (e.g. 9:16, 3:4) -> pad cleanly to 4:5 (0.8)
-        { if: 'ar_lt_0.8' },
-        { aspect_ratio: '4:5', crop: 'pad', background: PAD_BACKGROUND },
-        { if: 'end' },
-        // Very wide banners -> pad cleanly to 1.91:1 (Cloudinary expects decimal "1.91" or integer ratio "191:100")
-        { if: 'ar_gt_1.91' },
-        { aspect_ratio: '191:100', crop: 'pad', background: PAD_BACKGROUND },
-        { if: 'end' },
-        // Bound max width & deliver as sRGB JPEG over HTTPS
-        { width: 1440, crop: 'limit' },
-        { quality: 'auto:good', fetch_format: 'jpg', color_space: 'srgb' },
-      ],
+      // Upload untouched original bytes (no server-side resize/pad on the stored asset)
     };
 
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject(new Error('Cloudinary upload timed out after 25s.'));
+      reject(new Error('Cloudinary upload timed out after 60s.'));
     }, UPLOAD_TIMEOUT_MS);
 
     const stream = cloudinary.uploader.upload_stream(options, (err, result) => {
@@ -117,9 +145,17 @@ export async function uploadTempFlyer(imageBuffer, mimeType = 'image/jpeg') {
         return;
       }
 
+      const instagramUrl = buildInstagramUrl(result.public_id, {
+        width: result.width,
+        height: result.height,
+      });
+
       resolve({
         secureUrl: result.secure_url,
+        instagramUrl,
         publicId: result.public_id,
+        width: result.width,
+        height: result.height,
       });
     });
 
@@ -146,7 +182,7 @@ export async function deleteTempFlyer(publicId) {
     const result = await cloudinary.uploader.destroy(publicId, {
       resource_type: 'image',
       invalidate: true,
-      timeout: UPLOAD_TIMEOUT_MS,
+      timeout: DELETE_TIMEOUT_MS,
     });
 
     const ok = result?.result === 'ok' || result?.result === 'not found';

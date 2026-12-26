@@ -14,12 +14,25 @@ export const DEFAULT_MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB (Instagram API c
 export const DEFAULT_SEEN_LIMIT = 500;
 export const DEFAULT_HOURLY_POST_LIMIT = 20;
 
-const POST_COMMAND_PREFIX_RE = /^\s*#post(?:\s+|$)/i;
+const POST_COMMAND_PREFIX_RE = /^\s*#(post|preview)(?:\s+|$)/i;
 
-// Optional inline schedule token immediately following #post:
+// Optional inline schedule token immediately following command/flags:
 // e.g. "8pm", "8:30 pm", "20:30", "20:30:00", or "2026-12-27 20:30"
 const LEADING_SCHEDULE_TOKEN_RE =
   /^\s*(?:(?:\d{4}-\d{2}-\d{2}[T\s]+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s?[ap]m)?|(?:1[0-2]|0?[1-9])\s?[ap]m)(?:\s+|$)/i;
+
+const PLATFORM_ALIAS_MAP = {
+  fb: 'facebook',
+  facebook: 'facebook',
+  ig: 'instagram',
+  instagram: 'instagram',
+  li: 'linkedin',
+  linkedin: 'linkedin',
+  wa: 'whatsapp',
+  whatsapp: 'whatsapp',
+  wa_channel: 'whatsapp',
+  channel: 'whatsapp',
+};
 
 /**
  * Validates an image buffer purely in memory by checking size and real file
@@ -51,38 +64,334 @@ export async function validateImageBuffer(buffer, maxBytes = DEFAULT_MAX_IMAGE_B
 }
 
 /**
- * Checks whether a caption starts with "#post" (case-insensitive).
+ * Pure-JS in-memory image dimension parser for PNG, JPEG, and WebP (zero native deps).
+ * Returns { width, height, aspectRatio } or null if dimensions cannot be parsed.
+ */
+export function getImageDimensions(buffer, mimeType = '') {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) return null;
+
+  const mime = String(mimeType || '').toLowerCase();
+
+  try {
+    // PNG: 8-byte signature + IHDR chunk (width @ 16, height @ 20, big-endian uint32)
+    if (
+      (mime === 'image/png' ||
+        (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47)) &&
+      buffer.length >= 24
+    ) {
+      const width = buffer.readUInt32BE(16);
+      const height = buffer.readUInt32BE(20);
+      if (width > 0 && height > 0) {
+        return { width, height, aspectRatio: width / height };
+      }
+    }
+
+    // JPEG: scan segments for SOF markers (0xFFC0..0xFFCF excluding DHT/JPG/DAC)
+    if (
+      mime === 'image/jpeg' ||
+      (buffer[0] === 0xff && buffer[1] === 0xd8)
+    ) {
+      let offset = 2;
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) break;
+        const marker = buffer[offset + 1];
+        // Padding 0xFF bytes
+        if (marker === 0xff) {
+          offset += 1;
+          continue;
+        }
+        // SOS or EOI reached before SOF
+        if (marker === 0xda || marker === 0xd9) break;
+        const segLen = buffer.readUInt16BE(offset + 2);
+        if (segLen < 2) break;
+
+        const isSof =
+          marker >= 0xc0 &&
+          marker <= 0xcf &&
+          marker !== 0xc4 &&
+          marker !== 0xc8 &&
+          marker !== 0xcc;
+        if (isSof && offset + 9 <= buffer.length) {
+          const height = buffer.readUInt16BE(offset + 5);
+          const width = buffer.readUInt16BE(offset + 7);
+          if (width > 0 && height > 0) {
+            return { width, height, aspectRatio: width / height };
+          }
+          break;
+        }
+        offset += 2 + segLen;
+      }
+    }
+
+    // WebP: RIFF....WEBP followed by VP8X, VP8L, or VP8 chunk
+    if (
+      (mime === 'image/webp' ||
+        (buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+          buffer.subarray(8, 12).toString('ascii') === 'WEBP')) &&
+      buffer.length >= 30
+    ) {
+      const chunk = buffer.subarray(12, 16).toString('ascii');
+      if (chunk === 'VP8X' && buffer.length >= 30) {
+        const width = 1 + buffer.readUIntLE(24, 3);
+        const height = 1 + buffer.readUIntLE(27, 3);
+        if (width > 0 && height > 0) {
+          return { width, height, aspectRatio: width / height };
+        }
+      } else if (chunk === 'VP8L' && buffer.length >= 25) {
+        const b1 = buffer[21];
+        const b2 = buffer[22];
+        const b3 = buffer[23];
+        const b4 = buffer[24];
+        const width = 1 + (((b2 & 0x3f) << 8) | b1);
+        const height = 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6));
+        if (width > 0 && height > 0) {
+          return { width, height, aspectRatio: width / height };
+        }
+      } else if (chunk === 'VP8 ' && buffer.length >= 30) {
+        const width = buffer.readUInt16LE(26) & 0x3fff;
+        const height = buffer.readUInt16LE(28) & 0x3fff;
+        if (width > 0 && height > 0) {
+          return { width, height, aspectRatio: width / height };
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Evaluates image dimensions against Instagram's accepted 4:5 (0.8) to 1.91:1 range.
+ */
+export function analyzeInstagramAspectRatio(dimensions) {
+  if (!dimensions || !dimensions.width || !dimensions.height) {
+    return {
+      aspectRatio: null,
+      status: 'unknown',
+      paddingNote: 'Dimensions unreadable — Cloudinary will pad only if outside 4:5 to 1.91:1.',
+    };
+  }
+
+  const ar = dimensions.width / dimensions.height;
+  if (ar < 0.8) {
+    return {
+      aspectRatio: ar,
+      status: 'pad_tall',
+      paddingNote: `Ratio ${ar.toFixed(2)}:1 is taller than 4:5 — Cloudinary will pad sides to 4:5 with a blurred background.`,
+    };
+  }
+  if (ar > 1.91) {
+    return {
+      aspectRatio: ar,
+      status: 'pad_wide',
+      paddingNote: `Ratio ${ar.toFixed(2)}:1 is wider than 1.91:1 — Cloudinary will pad top/bottom to 1.91:1 with a blurred background.`,
+    };
+  }
+  return {
+    aspectRatio: ar,
+    status: 'ok',
+    paddingNote: `Ratio ${ar.toFixed(2)}:1 fits Instagram (4:5 to 1.91:1) — no padding needed.`,
+  };
+}
+
+/**
+ * Checks whether a caption starts with "#post" or "#preview" (case-insensitive).
  */
 export function isPostCommandCaption(rawCaption) {
   if (typeof rawCaption !== 'string') return false;
   return POST_COMMAND_PREFIX_RE.test(rawCaption);
 }
 
+const ALL_CANONICAL_PLATFORMS = ['facebook', 'instagram', 'linkedin', 'whatsapp'];
+
 /**
- * Strips leading "#post" and any optional schedule token (e.g. "8pm", "20:30",
- * "2026-12-27 20:30") from the caption, returning both the stripped caption and
- * the extracted schedule token (if any).
+ * Parses leading "#post" or "#preview" command, optional "now" confirmation bypass,
+ * optional platform flags (skip:<list>, only:<list>, --fb/--ig/--li/--wa), and
+ * optional schedule token (e.g. "8pm", "20:30").
+ *
+ * Unknown platform names return { isCommand: true, error: '...' } so callers can
+ * reply politely instead of leaving flags inside the published caption.
  */
 export function extractPostCommand(rawCaption) {
   if (typeof rawCaption !== 'string') {
-    return { isCommand: false, scheduleToken: null, caption: '' };
+    return {
+      isCommand: false,
+      command: null,
+      error: null,
+      skipConfirm: false,
+      targetPlatforms: null,
+      scheduleToken: null,
+      caption: '',
+    };
   }
 
-  if (!POST_COMMAND_PREFIX_RE.test(rawCaption)) {
-    return { isCommand: false, scheduleToken: null, caption: '' };
+  const cmdMatch = rawCaption.match(POST_COMMAND_PREFIX_RE);
+  if (!cmdMatch) {
+    return {
+      isCommand: false,
+      command: null,
+      error: null,
+      skipConfirm: false,
+      targetPlatforms: null,
+      scheduleToken: null,
+      caption: '',
+    };
   }
 
-  let remainder = rawCaption.replace(POST_COMMAND_PREFIX_RE, '');
+  const command = cmdMatch[1].toLowerCase();
+  let remainder = rawCaption.slice(cmdMatch[0].length);
+  let skipConfirm = false;
   let scheduleToken = null;
+  const onlySet = new Set();
+  const skipSet = new Set();
+  let hasOnlyFlag = false;
 
-  const schedMatch = remainder.match(LEADING_SCHEDULE_TOKEN_RE);
-  if (schedMatch) {
-    scheduleToken = schedMatch[0].trim();
-    remainder = remainder.slice(schedMatch[0].length);
+  // Consume optional leading flags in any order
+  for (let i = 0; i < 10; i += 1) {
+    const trimmed = remainder.replace(/^[ \t]+/, '');
+    if (!trimmed) {
+      remainder = '';
+      break;
+    }
+
+    // Check "now" bypass flag (e.g. "#post now ...")
+    const nowMatch = trimmed.match(/^now(?:\s+|$)/i);
+    if (nowMatch && !skipConfirm && !scheduleToken) {
+      skipConfirm = true;
+      remainder = trimmed.slice(nowMatch[0].length);
+      continue;
+    }
+
+    // Check "only:<list>" flag (validate every item)
+    const onlyMatch = trimmed.match(/^only:([^\s]+)(?:\s+|$)/i);
+    if (onlyMatch) {
+      hasOnlyFlag = true;
+      const parts = onlyMatch[1].split(',').map((p) => p.trim()).filter(Boolean);
+      if (parts.length === 0) {
+        return {
+          isCommand: true,
+          command,
+          error: 'Empty only: list. Supported platforms: fb, ig, li, wa (e.g. #post only:fb,wa).',
+          skipConfirm,
+          targetPlatforms: null,
+          scheduleToken,
+          caption: '',
+        };
+      }
+      for (const part of parts) {
+        const mapped = PLATFORM_ALIAS_MAP[part.toLowerCase()];
+        if (!mapped) {
+          return {
+            isCommand: true,
+            command,
+            error: `Unknown platform "${part}" in only:. Supported: fb, ig, li, wa (e.g. #post only:fb,wa).`,
+            skipConfirm,
+            targetPlatforms: null,
+            scheduleToken,
+            caption: '',
+          };
+        }
+        onlySet.add(mapped);
+      }
+      remainder = trimmed.slice(onlyMatch[0].length);
+      continue;
+    }
+
+    // Check "skip:<list>" flag (validate every item)
+    const skipMatch = trimmed.match(/^skip:([^\s]+)(?:\s+|$)/i);
+    if (skipMatch) {
+      const parts = skipMatch[1].split(',').map((p) => p.trim()).filter(Boolean);
+      if (parts.length === 0) {
+        return {
+          isCommand: true,
+          command,
+          error: 'Empty skip: list. Supported platforms: fb, ig, li, wa (e.g. #post skip:linkedin).',
+          skipConfirm,
+          targetPlatforms: null,
+          scheduleToken,
+          caption: '',
+        };
+      }
+      for (const part of parts) {
+        const mapped = PLATFORM_ALIAS_MAP[part.toLowerCase()];
+        if (!mapped) {
+          return {
+            isCommand: true,
+            command,
+            error: `Unknown platform "${part}" in skip:. Supported: fb, ig, li, wa (e.g. #post skip:linkedin or #post skip:fb,ig).`,
+            skipConfirm,
+            targetPlatforms: null,
+            scheduleToken,
+            caption: '',
+          };
+        }
+        skipSet.add(mapped);
+      }
+      remainder = trimmed.slice(skipMatch[0].length);
+      continue;
+    }
+
+    // Check "--fb", "--ig", "--li", "--wa" flags
+    const dashFlagMatch = trimmed.match(/^--([^\s]+)(?:\s+|$)/i);
+    if (dashFlagMatch) {
+      const mapped = PLATFORM_ALIAS_MAP[dashFlagMatch[1].toLowerCase()];
+      if (!mapped) {
+        return {
+          isCommand: true,
+          command,
+          error: `Unknown flag "--${dashFlagMatch[1]}". Supported: fb, ig, li, wa (e.g. #post only:fb,wa).`,
+          skipConfirm,
+          targetPlatforms: null,
+          scheduleToken,
+          caption: '',
+        };
+      }
+      hasOnlyFlag = true;
+      onlySet.add(mapped);
+      remainder = trimmed.slice(dashFlagMatch[0].length);
+      continue;
+    }
+
+    // Check leading schedule token (only once)
+    if (!scheduleToken) {
+      const schedMatch = trimmed.match(LEADING_SCHEDULE_TOKEN_RE);
+      if (schedMatch) {
+        scheduleToken = schedMatch[0].trim();
+        remainder = trimmed.slice(schedMatch[0].length);
+        continue;
+      }
+    }
+
+    remainder = trimmed;
+    break;
+  }
+
+  let targetPlatforms = null;
+  if (hasOnlyFlag || skipSet.size > 0) {
+    const base = hasOnlyFlag ? [...onlySet] : [...ALL_CANONICAL_PLATFORMS];
+    const filtered = base.filter((p) => !skipSet.has(p));
+    if (filtered.length === 0) {
+      return {
+        isCommand: true,
+        command,
+        error: 'No target platforms left after applying only:/skip: flags. At least one platform must be selected.',
+        skipConfirm,
+        targetPlatforms: null,
+        scheduleToken,
+        caption: '',
+      };
+    }
+    targetPlatforms = filtered;
   }
 
   return {
     isCommand: true,
+    command,
+    error: null,
+    skipConfirm,
+    targetPlatforms,
     scheduleToken,
     caption: sanitizeCaption(remainder),
   };

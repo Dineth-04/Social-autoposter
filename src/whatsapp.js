@@ -24,6 +24,17 @@ import {
 const NEWSLETTER_JID_RE = /^[0-9]+@newsletter$/;
 const SELF_SENT_MAX_IDS = 500;
 const SEEN_MESSAGES_MAX_IDS = 500;
+const KNOWN_TEXT_COMMANDS = new Set([
+  '#post',
+  '#preview',
+  '#queue',
+  '#reschedule',
+  '#cancel',
+  '#retry',
+  '#delete',
+  '#edit',
+  '#help',
+]);
 
 /**
  * Ensures the Baileys auth directory exists with strict owner-only permissions (0700).
@@ -35,9 +46,10 @@ export async function ensureSecureAuthDir(authDir) {
 }
 
 /**
- * Extracts an actual imageMessage ONLY (rejects stickers, videos, documents, link previews).
- * Safely unwraps ephemeralMessage or viewOnceMessage containers only when the inner payload
- * is an imageMessage.
+ * Extracts an actual imageMessage OR an uncompressed image file sent as a WhatsApp
+ * documentMessage (for lossless full-resolution flyers). Still strictly rejects
+ * stickers, videos, link previews, and non-image documents (PDF/ZIP/etc.).
+ * Every downloaded buffer is ALSO validated in memory via magic bytes (file-type).
  */
 function unwrapImageMessage(rawMessage) {
   if (!rawMessage || typeof rawMessage !== 'object') return null;
@@ -52,6 +64,19 @@ function unwrapImageMessage(rawMessage) {
     null;
 
   if (inner?.imageMessage) return inner.imageMessage;
+
+  // Support lossless flyers sent as WhatsApp Documents (still validated via magic bytes!)
+  const docMsg =
+    rawMessage.documentWithCaptionMessage?.message?.documentMessage ||
+    rawMessage.documentMessage ||
+    inner?.documentWithCaptionMessage?.message?.documentMessage ||
+    inner?.documentMessage ||
+    null;
+
+  if (docMsg && typeof docMsg.mimetype === 'string' && docMsg.mimetype.toLowerCase().startsWith('image/')) {
+    return docMsg;
+  }
+
   return null;
 }
 
@@ -71,6 +96,9 @@ export function createWhatsAppClient({
   maxImageBytes = DEFAULT_MAX_IMAGE_BYTES,
   seenMessagesFile = path.resolve(process.cwd(), 'data', 'seen-messages.json'),
   onApprovedPost,
+  onConfirmationReply,
+  onConfirmationReaction,
+  onTextCommand,
 }) {
   let socket = null;
   let connectionState = 'disconnected';
@@ -90,24 +118,125 @@ export function createWhatsAppClient({
     DEFAULT_HOURLY_POST_LIMIT
   );
 
-  async function replyStatus(originalMessage, statusText) {
+  // Tracks newsletter server_id values delivered on CB:ack frames (bounded FIFO)
+  const newsletterServerIds = new Map();
+  const newsletterAckWaiters = new Map();
+  const MAX_TRACKED_ACKS = 200;
+
+  function recordNewsletterServerId(msgId, serverId) {
+    if (!msgId || !serverId) return;
+    const key = String(msgId);
+    const val = String(serverId);
+    if (newsletterServerIds.size >= MAX_TRACKED_ACKS) {
+      const oldest = newsletterServerIds.keys().next().value;
+      if (oldest !== undefined) newsletterServerIds.delete(oldest);
+    }
+    newsletterServerIds.set(key, val);
+
+    const waiter = newsletterAckWaiters.get(key);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      newsletterAckWaiters.delete(key);
+      waiter.resolve(val);
+    }
+  }
+
+  function waitForNewsletterServerId(msgId, timeoutMs = 3000) {
+    if (!msgId) return Promise.resolve(null);
+    const key = String(msgId);
+    if (newsletterServerIds.has(key)) {
+      return Promise.resolve(newsletterServerIds.get(key));
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        newsletterAckWaiters.delete(key);
+        resolve(newsletterServerIds.get(key) || null);
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      newsletterAckWaiters.set(key, { resolve, timer });
+    });
+  }
+
+  async function sendDirectText(jid, text) {
+    if (!socket || connectionState !== 'connected' || !jid) return false;
+    try {
+      const sent = await socket.sendMessage(String(jid).trim(), {
+        text: String(text || '').slice(0, 1200),
+      });
+      if (sent?.key?.id) {
+        selfSentIds.add(sent.key.id);
+      }
+      return true;
+    } catch (err) {
+      logger.warn('Failed to send direct admin alert', { error: safeErrorMessage(err) });
+      return false;
+    }
+  }
+
+  async function replyWithKey(originalMessageOrKey, statusText) {
     if (!socket || connectionState !== 'connected') return null;
-    const remoteJid = originalMessage?.key?.remoteJid;
+    const isFullMessage = Boolean(originalMessageOrKey?.message);
+    const targetKey = originalMessageOrKey?.key || originalMessageOrKey;
+    const remoteJid = targetKey?.remoteJid;
     if (!remoteJid) return null;
 
     try {
+      const options = isFullMessage
+        ? { quoted: originalMessageOrKey }
+        : targetKey?.id
+          ? { quoted: { key: targetKey, message: {} } }
+          : undefined;
+
       const sent = await socket.sendMessage(
         remoteJid,
-        { text: String(statusText || '').slice(0, 1000) },
-        originalMessage ? { quoted: originalMessage } : undefined
+        { text: String(statusText || '').slice(0, 1200) },
+        options
       );
       if (sent?.key?.id) {
         selfSentIds.add(sent.key.id);
       }
-      return sent?.key?.id || null;
+      return sent?.key?.id ? { id: sent.key.id, key: sent.key } : null;
     } catch (err) {
       logger.warn('Failed to send WhatsApp status reply', { error: safeErrorMessage(err) });
       return null;
+    }
+  }
+
+  async function replyStatus(originalMessageOrKey, statusText) {
+    const sent = await replyWithKey(originalMessageOrKey, statusText);
+    return sent?.id || null;
+  }
+
+  /**
+   * Sends a subtle emoji reaction to a message key (e.g. ⏳, 👀, ✅, ⚠️, ❌).
+   * Never throws so a failed reaction cannot interrupt publishing.
+   */
+  async function reactStatus(messageKey, emoji) {
+    if (!socket || connectionState !== 'connected') return false;
+    const targetKey = messageKey?.key || messageKey;
+    const remoteJid = targetKey?.remoteJid;
+    const msgId = targetKey?.id;
+    if (!remoteJid || !msgId || !emoji) return false;
+
+    try {
+      const sent = await socket.sendMessage(remoteJid, {
+        react: {
+          text: String(emoji),
+          key: {
+            remoteJid,
+            id: msgId,
+            fromMe: Boolean(targetKey.fromMe),
+            ...(targetKey.participant ? { participant: targetKey.participant } : {}),
+          },
+        },
+      });
+      if (sent?.key?.id) {
+        selfSentIds.add(sent.key.id);
+      }
+      return true;
+    } catch (err) {
+      logger.warn('Failed to send WhatsApp reaction', { error: safeErrorMessage(err) });
+      return false;
     }
   }
 
@@ -140,17 +269,117 @@ export function createWhatsAppClient({
         caption: String(caption || ''),
       });
 
-      if (sent?.key?.id) {
-        selfSentIds.add(sent.key.id);
+      const sentId = sent?.key?.id || null;
+      const sentRemoteJid = sent?.key?.remoteJid || channelId;
+      if (sentId) {
+        selfSentIds.add(sentId);
       }
 
+      const immediateServerId = sent?.key?.server_id || sent?.server_id || null;
+      const serverId = immediateServerId
+        ? String(immediateServerId)
+        : await waitForNewsletterServerId(sentId, 3000);
+
       return {
-        platform: 'whatsapp_channel',
-        id: sent?.key?.id || null,
+        platform: 'whatsapp',
+        id: sentId,
+        remoteId: sentId,
+        extra: {
+          key: {
+            id: sentId,
+            remoteJid: sentRemoteJid,
+          },
+          server_id: serverId || null,
+        },
         status: 'published',
       };
     } catch (err) {
       throw new Error(`WhatsApp Channel publish failed: ${safeErrorMessage(err)}`);
+    }
+  }
+
+  /**
+   * Deletes a WhatsApp Channel/Newsletter post using Baileys v7.3.1's verified
+   * newsletterMutation='revoke' API. Requires saved { key: { id, remoteJid }, server_id }.
+   */
+  async function deleteChannelPost(savedMeta) {
+    if (!socket || connectionState !== 'connected') {
+      return { ok: false, error: 'WhatsApp client is not connected.' };
+    }
+
+    const msgId = savedMeta?.key?.id || savedMeta?.remoteId || null;
+    const remoteJid =
+      savedMeta?.key?.remoteJid || String(whatsappConfig.targetChannelId || '').trim();
+    const serverId = savedMeta?.server_id || newsletterServerIds.get(msgId) || null;
+
+    if (!NEWSLETTER_JID_RE.test(remoteJid)) {
+      return { ok: false, error: 'Invalid channel JID for delete.' };
+    }
+    if (!msgId || !serverId) {
+      return {
+        ok: false,
+        error: 'Missing WhatsApp Channel message id or server_id; remove manually in WhatsApp.',
+      };
+    }
+
+    try {
+      await socket.sendMessage(remoteJid, {
+        delete: {
+          remoteJid,
+          id: msgId,
+          fromMe: true,
+          server_id: String(serverId),
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `WhatsApp Channel delete failed: ${safeErrorMessage(err)}`,
+      };
+    }
+  }
+
+  /**
+   * Edits a WhatsApp Channel/Newsletter post using Baileys v7.3.1's verified
+   * newsletterMutation='edit' API. Requires saved { key: { id, remoteJid }, server_id }.
+   */
+  async function editChannelPost(savedMeta, newCaption) {
+    if (!socket || connectionState !== 'connected') {
+      return { ok: false, error: 'WhatsApp client is not connected.' };
+    }
+
+    const msgId = savedMeta?.key?.id || savedMeta?.remoteId || null;
+    const remoteJid =
+      savedMeta?.key?.remoteJid || String(whatsappConfig.targetChannelId || '').trim();
+    const serverId = savedMeta?.server_id || newsletterServerIds.get(msgId) || null;
+
+    if (!NEWSLETTER_JID_RE.test(remoteJid)) {
+      return { ok: false, error: 'Invalid channel JID for edit.' };
+    }
+    if (!msgId) {
+      return {
+        ok: false,
+        error: 'Missing WhatsApp Channel message id; edit manually in WhatsApp.',
+      };
+    }
+
+    try {
+      await socket.sendMessage(remoteJid, {
+        text: String(newCaption || ''),
+        edit: {
+          remoteJid,
+          id: msgId,
+          fromMe: true,
+          ...(serverId ? { server_id: String(serverId) } : {}),
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `WhatsApp Channel edit failed: ${safeErrorMessage(err)}`,
+      };
     }
   }
 
@@ -178,16 +407,65 @@ export function createWhatsAppClient({
       return;
     }
 
-    // Require an actual imageMessage (ignore stickers, videos, documents, link previews, text chat).
+    // Require an actual imageMessage first; if absent, check ONLY confirmation replies
+    // ("yes", "confirm", "cancel", "#cancel") or known bot text commands.
+    // Random group chat is silently ignored with zero logging or replies.
     const imageMessage = unwrapImageMessage(msg?.message);
     if (!imageMessage) {
+      const plainText =
+        msg?.message?.extendedTextMessage?.text ||
+        msg?.message?.conversation ||
+        '';
+      const trimmed = plainText.trim();
+      if (!trimmed) return;
+
+      const lower = trimmed.toLowerCase();
+      const quotedMsgId =
+        msg?.message?.extendedTextMessage?.contextInfo?.stanzaId || null;
+
+      // Direct confirmation replies (yes / confirm / cancel / #cancel without args)
+      if (
+        (lower === 'yes' || lower === 'confirm' || lower === 'cancel' || lower === '#cancel') &&
+        typeof onConfirmationReply === 'function'
+      ) {
+        const handled = await onConfirmationReply({
+          quotedMsgId,
+          text: lower,
+          senderJid,
+          rawMessage: msg,
+        });
+        if (handled) return;
+      }
+
+      // Known bot text commands (#queue, #reschedule, #cancel, #retry, #delete, #edit, #help, etc.)
+      const firstTokenMatch = trimmed.match(/^(#[a-z]+)(?:\s+([\s\S]*))?$/i);
+      if (firstTokenMatch) {
+        const cmd = firstTokenMatch[1].toLowerCase();
+        const args = (firstTokenMatch[2] || '').trim();
+        if (KNOWN_TEXT_COMMANDS.has(cmd) && typeof onTextCommand === 'function') {
+          await onTextCommand({
+            command: cmd,
+            args,
+            quotedMsgId,
+            senderJid,
+            rawMessage: msg,
+          });
+        }
+      }
       return;
     }
 
-    // Caption must start with "#post" (case-insensitive). Random images are ignored silently.
+    // Caption must start with "#post" or "#preview" (case-insensitive). Random images ignored silently.
     const rawCaption = typeof imageMessage.caption === 'string' ? imageMessage.caption : '';
     const parsedCommand = extractPostCommand(rawCaption);
     if (!parsedCommand.isCommand) {
+      return;
+    }
+
+    // Reject unknown platform flags (e.g. skip:tiktok) politely BEFORE downloading media
+    if (parsedCommand.error) {
+      await reactStatus(msg.key, '❌');
+      await replyStatus(msg, `Rejected: ${parsedCommand.error}`);
       return;
     }
 
@@ -197,16 +475,31 @@ export function createWhatsAppClient({
     }
 
     // Per-group cooldown & hourly rate limit (default 10s cooldown, max 20 posts/hour).
-    const rate = groupLimiter.checkAndMark(remoteJid);
-    if (!rate.allowed) {
-      const waitSec = Math.ceil(rate.retryAfterMs / 1000);
-      const reasonText =
-        rate.reason === 'hourly_limit'
-          ? `Hourly limit reached (max ${DEFAULT_HOURLY_POST_LIMIT} posts/hour). Try again in ${waitSec}s.`
-          : `Cooldown active. Please wait ${waitSec}s before posting again.`;
-      await replyStatus(msg, reasonText);
+    // Dry-run #preview skips cooldown consumption so users can test freely.
+    if (parsedCommand.command === 'post') {
+      const rate = groupLimiter.checkAndMark(remoteJid);
+      if (!rate.allowed) {
+        const waitSec = Math.ceil(rate.retryAfterMs / 1000);
+        const reasonText =
+          rate.reason === 'hourly_limit'
+            ? `Hourly limit reached (max ${DEFAULT_HOURLY_POST_LIMIT} posts/hour). Try again in ${waitSec}s.`
+            : `Cooldown active. Please wait ${waitSec}s before posting again.`;
+        await reactStatus(msg.key, '❌');
+        await replyStatus(msg, reasonText);
+        return;
+      }
+    }
+
+    // Pre-download size guard so oversized image documents never waste RAM
+    const declaredLen = Number(imageMessage.fileLength || 0);
+    if (declaredLen > 0 && declaredLen > maxImageBytes) {
+      const maxMb = (maxImageBytes / (1024 * 1024)).toFixed(1);
+      await reactStatus(msg.key, '❌');
+      await replyStatus(msg, `Rejected: Image exceeds maximum allowed size of ${maxMb} MB.`);
       return;
     }
+
+    await reactStatus(msg.key, '⏳');
 
     // Download image purely in memory (never save untrusted files to disk).
     let imageBuffer;
@@ -219,6 +512,7 @@ export function createWhatsAppClient({
       );
     } catch (err) {
       logger.warn('Failed to download approved group image', { error: safeErrorMessage(err) });
+      await reactStatus(msg.key, '❌');
       await replyStatus(msg, 'Rejected: could not download the image from WhatsApp.');
       return;
     }
@@ -228,15 +522,18 @@ export function createWhatsAppClient({
     try {
       mediaMeta = await validateImageBuffer(imageBuffer, maxImageBytes);
     } catch (err) {
+      await reactStatus(msg.key, '❌');
       await replyStatus(msg, `Rejected: ${safeErrorMessage(err)}`);
       return;
     }
 
-    // Persist deduplication key (message ID or content hash fallback).
-    const dedupKey = messageId || computeContentHash(imageBuffer, parsedCommand.caption);
-    const added = await seenStore.add(dedupKey);
-    if (!added) {
-      return;
+    // Persist deduplication key ONLY for real #post commands (not dry-run #preview).
+    if (parsedCommand.command === 'post') {
+      const dedupKey = messageId || computeContentHash(imageBuffer, parsedCommand.caption);
+      const added = await seenStore.add(dedupKey);
+      if (!added) {
+        return;
+      }
     }
 
     if (typeof onApprovedPost === 'function') {
@@ -248,6 +545,9 @@ export function createWhatsAppClient({
         imageBuffer,
         mimeType: mediaMeta.mime,
         mediaMeta,
+        command: parsedCommand.command,
+        skipConfirm: parsedCommand.skipConfirm,
+        targetPlatforms: parsedCommand.targetPlatforms,
         scheduleToken: parsedCommand.scheduleToken,
         caption: parsedCommand.caption,
       });
@@ -281,6 +581,15 @@ export function createWhatsAppClient({
         logger.error('Failed to persist WhatsApp auth state', { error: safeErrorMessage(err) });
       }
     });
+
+    if (socket.ws && typeof socket.ws.on === 'function') {
+      socket.ws.on('CB:ack', (node) => {
+        const attrs = node?.attrs;
+        if (attrs?.class === 'message' && attrs?.id && attrs?.server_id) {
+          recordNewsletterServerId(attrs.id, attrs.server_id);
+        }
+      });
+    }
 
     socket.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -330,6 +639,43 @@ export function createWhatsAppClient({
         }
       }
     });
+
+    socket.ev.on('messages.reaction', async (reactions) => {
+      if (!Array.isArray(reactions) || typeof onConfirmationReaction !== 'function') return;
+
+      for (const item of reactions) {
+        try {
+          // PRIVACY GATE #1: Ignore reactions outside TARGET_GROUP_ID immediately.
+          const remoteJid = item?.key?.remoteJid;
+          if (!remoteJid || remoteJid !== whatsappConfig.targetGroupId) continue;
+
+          const reactionKey = item?.reaction?.key;
+          if (reactionKey?.fromMe || (reactionKey?.id && selfSentIds.has(reactionKey.id))) continue;
+
+          const senderJid = reactionKey?.participant || item?.key?.participant || '';
+          if (
+            Array.isArray(whatsappConfig.allowedSenders) &&
+            whatsappConfig.allowedSenders.length > 0 &&
+            !whatsappConfig.allowedSenders.includes(senderJid)
+          ) {
+            continue;
+          }
+
+          const emoji = item?.reaction?.text || '';
+          if (emoji === '👍' && item?.key?.id) {
+            await onConfirmationReaction({
+              targetMsgId: item.key.id,
+              emoji,
+              senderJid,
+            });
+          }
+        } catch (err) {
+          logger.error('Error handling approved group reaction', {
+            error: safeErrorMessage(err),
+          });
+        }
+      }
+    });
   }
 
   return {
@@ -343,6 +689,11 @@ export function createWhatsAppClient({
     async disconnect() {
       stopping = true;
       clearTimeout(reconnectTimer);
+      for (const waiter of newsletterAckWaiters.values()) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(null);
+      }
+      newsletterAckWaiters.clear();
       if (saveCredsRef) {
         await Promise.resolve(saveCredsRef()).catch(() => {});
       }
@@ -353,6 +704,11 @@ export function createWhatsAppClient({
       connectionState = 'disconnected';
     },
     publishToChannel,
+    deleteChannelPost,
+    editChannelPost,
+    sendDirectText,
     replyStatus,
+    replyWithKey,
+    reactStatus,
   };
 }

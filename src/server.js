@@ -11,6 +11,7 @@ import { createPostStore } from './store.js';
 import { createScheduler } from './scheduler.js';
 import { createWhatsAppClient } from './whatsapp.js';
 import { createPipeline } from './pipeline.js';
+import { createTokenHealthMonitor } from './tokenHealth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,31 +51,45 @@ function makeBasicAuthMiddleware(dashboardConfig) {
   };
 }
 
+function sanitizePlatformForApi(entry) {
+  return {
+    status: entry?.status || 'pending',
+    remoteId: entry?.remoteId || null,
+    extra: entry?.extra && typeof entry.extra === 'object' ? entry.extra : {},
+    error: entry?.error ?? entry?.reason ?? null,
+    attempts: Number.isInteger(entry?.attempts) ? entry.attempts : 0,
+    lastAttemptAt: entry?.lastAttemptAt || null,
+  };
+}
+
+const ALLOWED_RETRY_PLATFORMS = new Set([
+  'facebook',
+  'instagram',
+  'linkedin',
+  'whatsapp',
+  'whatsapp_channel',
+]);
+
 function sanitizePostForApi(post) {
+  const waEntry = post.platforms?.whatsapp ?? post.platforms?.whatsapp_channel;
+  const hasCached = Boolean(post.pendingFile);
   return {
     id: post.id,
+    code: post.code || null,
     createdAt: post.createdAt,
+    updatedAt: post.updatedAt || post.createdAt,
     scheduledFor: post.scheduledFor || null,
     captionPreview: post.captionPreview || '',
     status: post.status || 'pending',
     cloudinaryCleaned: Boolean(post.cloudinaryCleaned),
+    hasCachedImage: hasCached,
+    hasRetryImage: hasCached,
+    senderHash: post.senderHash || null,
     platforms: {
-      facebook: {
-        status: post.platforms?.facebook?.status || 'pending',
-        reason: post.platforms?.facebook?.reason || null,
-      },
-      instagram: {
-        status: post.platforms?.instagram?.status || 'pending',
-        reason: post.platforms?.instagram?.reason || null,
-      },
-      linkedin: {
-        status: post.platforms?.linkedin?.status || 'pending',
-        reason: post.platforms?.linkedin?.reason || null,
-      },
-      whatsapp_channel: {
-        status: post.platforms?.whatsapp_channel?.status || 'pending',
-        reason: post.platforms?.whatsapp_channel?.reason || null,
-      },
+      facebook: sanitizePlatformForApi(post.platforms?.facebook),
+      instagram: sanitizePlatformForApi(post.platforms?.instagram),
+      linkedin: sanitizePlatformForApi(post.platforms?.linkedin),
+      whatsapp: sanitizePlatformForApi(waEntry),
     },
   };
 }
@@ -95,6 +110,7 @@ export function createApp({
   scheduler,
   whatsapp,
   pipeline,
+  tokenHealth = null,
   dashboardConfig = config.dashboard,
   timezone = config.timezone,
 }) {
@@ -156,7 +172,9 @@ export function createApp({
       ]);
 
       const totalPosts = posts.length;
-      const succeededPosts = posts.filter((p) => p.status === 'ok').length;
+      const succeededPosts = posts.filter(
+        (p) => p.status === 'completed' || p.status === 'ok'
+      ).length;
       const failedPosts = posts.filter(
         (p) => p.status === 'failed' || p.status === 'partial' || p.status === 'missed'
       ).length;
@@ -195,6 +213,20 @@ export function createApp({
     }
   });
 
+  app.get('/api/health-tokens', (_req, res) => {
+    if (!tokenHealth || typeof tokenHealth.getHealth !== 'function') {
+      res.json({
+        overallStatus: 'unknown',
+        checkedAt: null,
+        warnDays: 7,
+        meta: { configured: false, status: 'unknown', scopes: [] },
+        linkedin: { configured: false, status: 'unknown' },
+      });
+      return;
+    }
+    res.json(tokenHealth.getHealth());
+  });
+
   app.post('/api/posts/:id/retry', retryLimiter, async (req, res, next) => {
     try {
       const postId = String(req.params.id || '').trim();
@@ -203,14 +235,86 @@ export function createApp({
         return;
       }
 
-      const rawPlatform = req.body?.platform;
-      const platform =
-        typeof rawPlatform === 'string' && rawPlatform.trim()
-          ? rawPlatform.trim()
-          : null;
+      let optionalPlatforms = null;
+      if (req.body?.platforms !== undefined) {
+        if (!Array.isArray(req.body.platforms)) {
+          res.status(400).json({ error: '"platforms" must be an array of platform names.' });
+          return;
+        }
+        const validated = [];
+        for (const item of req.body.platforms) {
+          if (typeof item !== 'string' || !ALLOWED_RETRY_PLATFORMS.has(item.trim().toLowerCase())) {
+            res.status(400).json({ error: `Unsupported platform in "platforms": ${String(item)}` });
+            return;
+          }
+          validated.push(item.trim().toLowerCase());
+        }
+        optionalPlatforms = validated.length > 0 ? validated : null;
+      } else if (typeof req.body?.platform === 'string' && req.body.platform.trim()) {
+        const single = req.body.platform.trim().toLowerCase();
+        if (!ALLOWED_RETRY_PLATFORMS.has(single)) {
+          res.status(400).json({ error: `Unsupported platform: ${single}` });
+          return;
+        }
+        optionalPlatforms = [single];
+      }
 
-      const updated = await pipeline.retryPost(postId, platform);
-      res.json({ post: sanitizePostForApi(updated) });
+      const updated = await pipeline.retryPost(postId, optionalPlatforms);
+      res.json({
+        post: sanitizePostForApi(updated),
+        ...(updated?._retrySummary ? { retried: updated._retrySummary.retried, untouched: updated._retrySummary.untouched } : {}),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/posts/:id/delete', retryLimiter, async (req, res, next) => {
+    try {
+      const postId = String(req.params.id || '').trim();
+      if (!UUID_RE.test(postId)) {
+        res.status(400).json({ error: 'Invalid post ID format (expected UUID).' });
+        return;
+      }
+
+      let optionalPlatforms = null;
+      if (req.body?.platforms !== undefined) {
+        if (!Array.isArray(req.body.platforms)) {
+          res.status(400).json({ error: '"platforms" must be an array of platform names.' });
+          return;
+        }
+        const validated = [];
+        for (const item of req.body.platforms) {
+          if (typeof item !== 'string' || !ALLOWED_RETRY_PLATFORMS.has(item.trim().toLowerCase())) {
+            res.status(400).json({ error: `Unsupported platform in "platforms": ${String(item)}` });
+            return;
+          }
+          validated.push(item.trim().toLowerCase());
+        }
+        optionalPlatforms = validated.length > 0 ? validated : null;
+      }
+
+      const { post, results } = await pipeline.deletePost(postId, optionalPlatforms);
+      res.json({ post: sanitizePostForApi(post), results });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/posts/:id/cancel', retryLimiter, async (req, res, next) => {
+    try {
+      const postId = String(req.params.id || '').trim();
+      if (!UUID_RE.test(postId)) {
+        res.status(400).json({ error: 'Invalid post ID format (expected UUID).' });
+        return;
+      }
+
+      const cancelled = await pipeline.cancelPost(postId);
+      if (!cancelled) {
+        res.status(404).json({ error: 'Post not found.' });
+        return;
+      }
+      res.json({ post: sanitizePostForApi(cancelled) });
     } catch (err) {
       next(err);
     }
@@ -267,10 +371,26 @@ async function main() {
         await pipeline.handleApprovedPost(payload);
       }
     },
+    onConfirmationReply: async (payload) => {
+      if (pipeline) {
+        await pipeline.handleConfirmationReply(payload);
+      }
+    },
+    onConfirmationReaction: async (payload) => {
+      if (pipeline) {
+        await pipeline.handleConfirmationReaction(payload);
+      }
+    },
+    onTextCommand: async (payload) => {
+      if (pipeline) {
+        await pipeline.handleTextCommand(payload);
+      }
+    },
   });
 
   pipeline = createPipeline({ config, store, scheduler, whatsapp });
-  const app = createApp({ store, scheduler, whatsapp, pipeline });
+  const tokenHealth = createTokenHealthMonitor({ config, whatsapp });
+  const app = createApp({ store, scheduler, whatsapp, pipeline, tokenHealth });
 
   const bindHost = config.dashboard.host || '127.0.0.1';
   const server = app.listen(config.dashboard.port, bindHost, () => {
@@ -282,6 +402,12 @@ async function main() {
   });
 
   scheduler.start();
+  store.startCleanupJob({
+    pendingDir: config.paths.pendingDir,
+    retryCacheHours: config.workflow.retryCacheHours,
+    timezone: config.timezone,
+  });
+  tokenHealth.start();
   whatsapp.connect().catch((err) => {
     logger.error('Initial WhatsApp connection failed', { error: safeErrorMessage(err) });
   });
@@ -292,6 +418,8 @@ async function main() {
     shuttingDown = true;
     logger.info('Shutting down gracefully', { signal });
     scheduler.stop();
+    store.stopCleanupJob();
+    tokenHealth.stop();
     await whatsapp.disconnect().catch(() => {});
     server.close(() => {
       process.exit(0);

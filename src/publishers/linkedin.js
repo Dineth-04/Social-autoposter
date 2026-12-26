@@ -1,6 +1,7 @@
 import { redact, safeErrorMessage } from '../logger.js';
 
 const REQUEST_TIMEOUT_MS = 25_000;
+const BINARY_UPLOAD_TIMEOUT_MS = 60_000;
 const LINKEDIN_MAX_CAPTION_LENGTH = 3_000;
 const RETRY_BACKOFF_MS = 2_000;
 
@@ -32,12 +33,12 @@ function isTransientNetworkError(err) {
  * Executes fetch with a 25s timeout and at most 1 retry (2s backoff) ONLY for
  * transient 5xx responses or network/timeout errors. Never retries 4xx errors.
  */
-async function fetchWithTransientRetry(url, options) {
+async function fetchWithTransientRetry(url, options, timeoutMs = REQUEST_TIMEOUT_MS) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const res = await fetch(url, {
         ...options,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (res.status >= 500 && res.status <= 599 && attempt === 0) {
@@ -55,6 +56,21 @@ async function fetchWithTransientRetry(url, options) {
     }
   }
   throw new Error('LinkedIn request failed after retry.');
+}
+
+function getHeaderCaseInsensitive(headers, targetName) {
+  if (!headers) return null;
+  const lowerTarget = targetName.toLowerCase();
+  if (typeof headers.entries === 'function') {
+    for (const [k, v] of headers.entries()) {
+      if (String(k).toLowerCase() === lowerTarget && typeof v === 'string' && v.trim()) {
+        return v.trim();
+      }
+    }
+    return null;
+  }
+  const direct = headers.get?.(targetName);
+  return typeof direct === 'string' && direct.trim() ? direct.trim() : null;
 }
 
 function linkedinHeaders(accessToken, apiVersion, contentType = 'application/json') {
@@ -123,7 +139,7 @@ export async function publishToLinkedIn({
       };
     }
 
-    // Step 2: PUT raw image bytes with matching Content-Type
+    // Step 2: PUT raw image bytes with matching Content-Type (60s timeout for large HD flyers)
     const uploadRes = await fetchWithTransientRetry(uploadUrl, {
       method: 'PUT',
       headers: {
@@ -131,7 +147,7 @@ export async function publishToLinkedIn({
         'Content-Type': uploadContentType,
       },
       body: imageBuffer,
-    });
+    }, BINARY_UPLOAD_TIMEOUT_MS);
 
     if (!uploadRes.ok) {
       return {
@@ -174,12 +190,66 @@ export async function publishToLinkedIn({
       };
     }
 
-    const postId = postRes.headers.get('x-restli-id') || imageUrn;
-    return { ok: true, id: postId };
+    const remoteId = getHeaderCaseInsensitive(postRes.headers, 'x-restli-id');
+    return {
+      ok: true,
+      id: remoteId,
+      remoteId,
+      extra: { imageUrn },
+    };
   } catch (err) {
     return {
       ok: false,
       error: `LinkedIn publish error: ${safeErrorMessage(redact(err))}`,
+    };
+  }
+}
+
+/**
+ * Deletes a LinkedIn post by its exact URN (urn:li:share:... or urn:li:ugcPost:...).
+ * Treats HTTP 204 (deleted) and HTTP 404 (already gone) as safe/idempotent ok.
+ */
+export async function deleteLinkedInPost(postUrn, linkedinConfig) {
+  try {
+    const accessToken = linkedinConfig?.accessToken || process.env.LINKEDIN_ACCESS_TOKEN;
+    const apiVersion = linkedinConfig?.apiVersion || process.env.LINKEDIN_API_VERSION || '202611';
+
+    if (!accessToken) {
+      return { ok: false, error: 'Missing LINKEDIN_ACCESS_TOKEN.' };
+    }
+    if (!postUrn || typeof postUrn !== 'string') {
+      return { ok: false, error: 'Missing LinkedIn post URN (remoteId).' };
+    }
+
+    const endpoint = `https://api.linkedin.com/rest/posts/${encodeURIComponent(postUrn.trim())}`;
+    const response = await fetch(endpoint, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Linkedin-Version': apiVersion,
+        'X-Restli-Protocol-Version': '2.0.0',
+        'X-RestLi-Method': 'DELETE',
+      },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (response.status === 204) {
+      return { ok: true, alreadyGone: false };
+    }
+    if (response.status === 404) {
+      return { ok: true, alreadyGone: true, note: 'Already removed on LinkedIn (HTTP 404).' };
+    }
+
+    const errData = await response.json().catch(() => null);
+    const detail = errData?.message || `HTTP ${response.status}`;
+    return {
+      ok: false,
+      error: `LinkedIn delete failed: ${safeErrorMessage(redact(detail))}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `LinkedIn delete error: ${safeErrorMessage(redact(err))}`,
     };
   }
 }

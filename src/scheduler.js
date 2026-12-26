@@ -337,7 +337,7 @@ export function createScheduler({
       return jobs.length;
     },
 
-    async addJob({ postId, runAtIso, caption, imageBuffer, mimeType = 'image/jpeg' }) {
+    async addJob({ postId, runAtIso, caption, imageBuffer, mimeType = 'image/jpeg', platformsToRun = null }) {
       await ensureLoaded();
       const pendingCount = jobs.filter((j) => j.status === 'scheduled').length;
       if (pendingCount >= maxPendingJobs) {
@@ -352,6 +352,7 @@ export function createScheduler({
         caption,
         pendingFile: filename,
         mimeType,
+        platformsToRun: Array.isArray(platformsToRun) ? platformsToRun : null,
         status: 'scheduled',
         reason: null,
         createdAt: new Date().toISOString(),
@@ -365,6 +366,32 @@ export function createScheduler({
     async listJobs() {
       await ensureLoaded();
       return jobs.map(({ pendingFile: _omit, ...safeJob }) => safeJob);
+    },
+
+    async rescheduleJob(postId, newRunAtIso) {
+      await ensureLoaded();
+      const job = jobs.find((j) => j.postId === postId && j.status === 'scheduled');
+      if (!job) return null;
+      job.runAt = newRunAtIso;
+      job.updatedAt = new Date().toISOString();
+      await persist();
+      const { pendingFile: _omit, ...safeJob } = job;
+      return safeJob;
+    },
+
+    async cancelJobByPostId(postId) {
+      await ensureLoaded();
+      const job = jobs.find((j) => j.postId === postId && j.status === 'scheduled');
+      if (!job) return null;
+      job.status = 'cancelled';
+      job.updatedAt = new Date().toISOString();
+      if (job.pendingFile) {
+        await deletePendingFlyer(pendingDir, job.pendingFile);
+        job.pendingFile = null;
+      }
+      await persist();
+      const { pendingFile: _omit, ...safeJob } = job;
+      return safeJob;
     },
 
     start() {
