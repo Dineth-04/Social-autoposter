@@ -2,11 +2,13 @@ const PLATFORM_LABELS = {
   facebook: 'FB',
   instagram: 'IG',
   linkedin: 'LinkedIn',
-  whatsapp: 'WA Channel',
+  whatsapp: 'WA',
 };
 
 const REFRESH_INTERVAL_MS = 15_000;
 
+const headerDot = document.getElementById('header-dot');
+const headerState = document.getElementById('header-state');
 const statWa = document.getElementById('stat-wa');
 const statTotal = document.getElementById('stat-total');
 const statSucceeded = document.getElementById('stat-succeeded');
@@ -25,12 +27,67 @@ const refreshBtn = document.getElementById('refresh-btn');
 let activeFilter = 'all';
 let cachedPosts = [];
 
+function setConnectionIndicator(state) {
+  const safe =
+    state === 'connected' || state === 'connecting' ? state : 'disconnected';
+  if (headerDot) {
+    headerDot.className = `live-pill ${safe}`;
+  }
+  if (headerState) {
+    headerState.textContent =
+      safe === 'connected' ? 'Connected' : safe === 'connecting' ? 'Connecting' : 'Offline';
+  }
+}
+
+function setOffline(isOffline) {
+  offlineBanner.classList.toggle('hidden', !isOffline);
+  if (isOffline) {
+    setConnectionIndicator('disconnected');
+  }
+}
+
+function showAlert(message, kind = 'ok') {
+  alertBanner.textContent = message;
+  alertBanner.className = `notice ${kind}`;
+}
+
+function clearAlert() {
+  alertBanner.textContent = '';
+  alertBanner.className = 'notice hidden';
+}
+
+function formatDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatStatusLabel(status) {
+  return String(status || 'pending').replace(/_/g, ' ');
+}
+
+function createStatusTag(status) {
+  const el = document.createElement('span');
+  const safe = String(status || 'pending');
+  el.className = `status-tag ${safe}`;
+  el.textContent = formatStatusLabel(safe);
+  return el;
+}
+
 function matchesFilter(post, filter) {
   const s = String(post?.status || '').toLowerCase();
   if (filter === 'all') return true;
   if (filter === 'completed') return s === 'completed' || s === 'ok';
   if (filter === 'attention') return s === 'partial' || s === 'failed' || s === 'missed';
-  if (filter === 'scheduled') return s === 'scheduled' || s === 'awaiting_confirmation' || s === 'publishing';
+  if (filter === 'scheduled') {
+    return s === 'scheduled' || s === 'awaiting_confirmation' || s === 'publishing';
+  }
   if (filter === 'closed') return s === 'cancelled' || s === 'deleted';
   return true;
 }
@@ -39,7 +96,7 @@ function renderTokenHealthBanner(health) {
   if (!tokenHealthBanner || !health) return;
   const status = health.overallStatus || 'unknown';
   if (status === 'unknown') {
-    tokenHealthBanner.className = 'alert token-banner hidden';
+    tokenHealthBanner.className = 'notice hidden';
     tokenHealthBanner.textContent = '';
     return;
   }
@@ -53,7 +110,7 @@ function renderTokenHealthBanner(health) {
         : health.meta.daysRemaining !== null
           ? `${health.meta.daysRemaining}d left`
           : health.meta.status;
-    parts.push(`Meta: ${metaDesc}`);
+    parts.push(`Meta ${metaDesc}`);
     if (health.meta.igDeleteSupported === false) {
       parts.push('IG delete scope missing');
     }
@@ -62,46 +119,18 @@ function renderTokenHealthBanner(health) {
     const liDesc = health.linkedin.error
       ? health.linkedin.error
       : `${health.linkedin.daysRemaining}d left (exp ${health.linkedin.expiresAt})`;
-    parts.push(`LinkedIn: ${liDesc}`);
+    parts.push(`LinkedIn ${liDesc}`);
   }
 
   const prefix =
     status === 'healthy'
-      ? 'Tokens Healthy'
+      ? 'Tokens healthy'
       : status === 'warning'
-        ? 'Token Warning'
-        : 'Token Action Needed';
+        ? 'Token expiring soon'
+        : 'Token action required';
 
-  tokenHealthBanner.textContent = `${prefix} · ${parts.join(' | ')}`;
-  tokenHealthBanner.className = `alert token-banner ${status}`;
-}
-
-function setOffline(isOffline) {
-  offlineBanner.classList.toggle('hidden', !isOffline);
-}
-
-function showAlert(message, kind = 'ok') {
-  alertBanner.textContent = message;
-  alertBanner.className = `alert ${kind}`;
-}
-
-function clearAlert() {
-  alertBanner.textContent = '';
-  alertBanner.className = 'alert hidden';
-}
-
-function formatDateTime(iso) {
-  if (!iso) return 'Unknown time';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Unknown time';
-  return d.toLocaleString();
-}
-
-function createBadge(text, statusClass) {
-  const span = document.createElement('span');
-  span.className = `badge ${statusClass || 'pending'}`;
-  span.textContent = text;
-  return span;
+  tokenHealthBanner.textContent = `${prefix} — ${parts.join(' · ')}`;
+  tokenHealthBanner.className = `notice ${status}`;
 }
 
 async function cancelPostFromUi(postId, label, button) {
@@ -130,16 +159,16 @@ async function cancelPostFromUi(postId, label, button) {
 }
 
 async function deletePostFromUi(postId, label, platforms, button) {
-  const scopeText = Array.isArray(platforms) && platforms.length > 0
-    ? platforms.join(', ')
-    : 'all live platforms';
+  const scopeText =
+    Array.isArray(platforms) && platforms.length > 0
+      ? platforms.join(', ')
+      : 'all live platforms';
   if (!window.confirm(`Delete ${label} from ${scopeText}? This cannot be undone.`)) return;
   button.disabled = true;
   clearAlert();
   try {
-    const body = Array.isArray(platforms) && platforms.length > 0
-      ? { platforms }
-      : {};
+    const body =
+      Array.isArray(platforms) && platforms.length > 0 ? { platforms } : {};
     const res = await fetch(`/api/posts/${encodeURIComponent(postId)}/delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -150,7 +179,7 @@ async function deletePostFromUi(postId, label, platforms, button) {
       showAlert(data.error || `Delete failed (HTTP ${res.status}).`, 'error');
       return;
     }
-    showAlert(`Delete completed for ${label}.`, 'ok');
+    showAlert(`Deleted ${label} from ${scopeText}.`, 'ok');
     await loadDashboard();
   } catch {
     setOffline(true);
@@ -160,13 +189,12 @@ async function deletePostFromUi(postId, label, platforms, button) {
   }
 }
 
-async function retryPost(postId, platforms, button) {
+async function retryPost(postId, label, platforms, button) {
   button.disabled = true;
   clearAlert();
   try {
-    const body = Array.isArray(platforms) && platforms.length > 0
-      ? { platforms }
-      : {};
+    const body =
+      Array.isArray(platforms) && platforms.length > 0 ? { platforms } : {};
     const res = await fetch(`/api/posts/${encodeURIComponent(postId)}/retry`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -177,7 +205,7 @@ async function retryPost(postId, platforms, button) {
       showAlert(data.error || `Retry failed (HTTP ${res.status}).`, 'error');
       return;
     }
-    showAlert(`Retry completed for ${postId.slice(0, 8)}.`, 'ok');
+    showAlert(`Retry completed for ${label}.`, 'ok');
     await loadDashboard();
   } catch {
     setOffline(true);
@@ -196,33 +224,43 @@ function renderSchedules(schedules) {
 
   if (pending.length === 0) {
     const empty = document.createElement('p');
-    empty.className = 'empty-state';
-    empty.textContent = 'No pending scheduled posts.';
+    empty.className = 'empty';
+    empty.textContent = 'No posts scheduled.';
     schedulesList.appendChild(empty);
     return;
   }
 
   for (const job of pending) {
-    const card = document.createElement('article');
-    card.className = 'item-card';
+    const row = document.createElement('article');
+    row.className = 'row';
 
-    const header = document.createElement('div');
-    header.className = 'item-header';
+    const top = document.createElement('div');
+    top.className = 'row-top';
 
-    const meta = document.createElement('span');
-    meta.className = 'item-id';
-    meta.textContent = `${String(job.id || '').slice(0, 8)} · Run at ${formatDateTime(job.runAt)}`;
+    const meta = document.createElement('div');
+    meta.className = 'row-meta';
 
-    header.appendChild(meta);
-    header.appendChild(createBadge(String(job.status || 'scheduled'), job.status));
-    card.appendChild(header);
+    const code = document.createElement('span');
+    code.className = 'code';
+    code.textContent = String(job.id || '').slice(0, 8);
+
+    const ts = document.createElement('span');
+    ts.className = 'timestamp';
+    ts.textContent = `Runs ${formatDateTime(job.runAt)}`;
+
+    meta.appendChild(code);
+    meta.appendChild(createStatusTag(job.status || 'scheduled'));
+    meta.appendChild(ts);
+
+    top.appendChild(meta);
+    row.appendChild(top);
 
     const caption = document.createElement('p');
-    caption.className = 'item-caption';
+    caption.className = 'caption';
     caption.textContent = job.captionPreview || '(no caption)';
-    card.appendChild(caption);
+    row.appendChild(caption);
 
-    schedulesList.appendChild(card);
+    schedulesList.appendChild(row);
   }
 }
 
@@ -235,110 +273,137 @@ function renderPosts(posts) {
 
   if (filtered.length === 0) {
     const empty = document.createElement('p');
-    empty.className = 'empty-state';
+    empty.className = 'empty';
     empty.textContent =
       Array.isArray(posts) && posts.length > 0
-        ? 'No posts match the selected filter.'
-        : 'No posts recorded yet.';
+        ? 'No posts match this filter.'
+        : 'No posts yet.';
     postsList.appendChild(empty);
     return;
   }
 
   for (const post of filtered) {
-    const card = document.createElement('article');
-    card.className = 'item-card';
-
-    const header = document.createElement('div');
-    header.className = 'item-header';
-
-    const idSpan = document.createElement('span');
-    idSpan.className = 'item-id';
-    const ts = post.scheduledFor
-      ? `Scheduled ${formatDateTime(post.scheduledFor)}`
-      : formatDateTime(post.createdAt);
-    const labelId = post.code ? `${post.code} (${String(post.id || '').slice(0, 8)})` : String(post.id || '').slice(0, 8);
-    idSpan.textContent = `${labelId} · ${ts}`;
-
-    const rightRow = document.createElement('div');
-    rightRow.className = 'badge-row';
+    const row = document.createElement('article');
+    row.className = 'row';
 
     const overallStatus = String(post.status || 'pending');
-    rightRow.appendChild(createBadge(overallStatus, overallStatus));
-
-    const cleanupStatus = post.cloudinaryCleaned ? 'cleaned' : 'pending';
-    rightRow.appendChild(
-      createBadge(
-        post.cloudinaryCleaned ? 'Cloudinary: Cleaned' : 'Cloudinary: Pending',
-        cleanupStatus
-      )
-    );
-
-    const hasCachedImage = Boolean(post.hasCachedImage ?? post.hasRetryImage);
     const shortLabel = post.code || String(post.id || '').slice(0, 8);
+    const hasCachedImage = Boolean(post.hasCachedImage ?? post.hasRetryImage);
     const platformsObj = post.platforms || {};
     const hasLivePlatform = Object.values(platformsObj).some((p) => p?.status === 'ok');
+
+    // Top line: code, status, timestamp | actions
+    const top = document.createElement('div');
+    top.className = 'row-top';
+
+    const meta = document.createElement('div');
+    meta.className = 'row-meta';
+
+    const code = document.createElement('span');
+    code.className = 'code';
+    code.textContent = shortLabel;
+
+    const ts = document.createElement('span');
+    ts.className = 'timestamp';
+    ts.textContent = post.scheduledFor
+      ? `Scheduled ${formatDateTime(post.scheduledFor)}`
+      : formatDateTime(post.createdAt);
+
+    meta.appendChild(code);
+    meta.appendChild(createStatusTag(overallStatus));
+    meta.appendChild(ts);
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
 
     if (overallStatus === 'scheduled' || overallStatus === 'awaiting_confirmation') {
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
-      cancelBtn.className = 'btn btn-retry';
+      cancelBtn.className = 'btn btn-quiet';
       cancelBtn.textContent = 'Cancel';
       cancelBtn.addEventListener('click', () => cancelPostFromUi(post.id, shortLabel, cancelBtn));
-      rightRow.appendChild(cancelBtn);
+      actions.appendChild(cancelBtn);
     }
 
     if (overallStatus === 'failed' || overallStatus === 'partial') {
       if (hasCachedImage) {
         const retryAllBtn = document.createElement('button');
         retryAllBtn.type = 'button';
-        retryAllBtn.className = 'btn btn-retry';
-        retryAllBtn.textContent = 'Retry Failed';
-        retryAllBtn.addEventListener('click', () => retryPost(post.id, null, retryAllBtn));
-        rightRow.appendChild(retryAllBtn);
+        retryAllBtn.className = 'btn';
+        retryAllBtn.textContent = 'Retry failed';
+        retryAllBtn.addEventListener('click', () => retryPost(post.id, shortLabel, null, retryAllBtn));
+        actions.appendChild(retryAllBtn);
       } else {
-        rightRow.appendChild(createBadge('Image purged', 'skipped'));
+        const purged = document.createElement('span');
+        purged.className = 'subtle';
+        purged.textContent = 'Image purged';
+        actions.appendChild(purged);
       }
     }
 
     if (hasLivePlatform) {
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'btn btn-retry';
+      delBtn.className = 'btn btn-danger';
       delBtn.textContent = 'Delete';
       delBtn.addEventListener('click', () => deletePostFromUi(post.id, shortLabel, null, delBtn));
-      rightRow.appendChild(delBtn);
+      actions.appendChild(delBtn);
     }
 
-    header.appendChild(idSpan);
-    header.appendChild(rightRow);
-    card.appendChild(header);
+    top.appendChild(meta);
+    top.appendChild(actions);
+    row.appendChild(top);
 
+    // Caption
     const caption = document.createElement('p');
-    caption.className = 'item-caption';
+    caption.className = 'caption';
     caption.textContent = post.captionPreview || '(no caption)';
-    card.appendChild(caption);
+    row.appendChild(caption);
 
-    const platformRow = document.createElement('div');
-    platformRow.className = 'badge-row';
+    // Bottom line: per-platform dots + inline retry links | Cloudinary status
+    const bottom = document.createElement('div');
+    bottom.className = 'row-bottom';
+
+    const platformList = document.createElement('div');
+    platformList.className = 'platforms';
     const errorReasons = [];
 
-    const platforms = post.platforms || {};
     for (const [key, label] of Object.entries(PLATFORM_LABELS)) {
       const info =
-        key === 'whatsapp' && platforms.whatsapp === undefined
-          ? platforms.whatsapp_channel
-          : platforms[key];
-      const status = String(info?.status || 'pending');
-      platformRow.appendChild(createBadge(`${label}: ${status}`, status));
+        key === 'whatsapp' && platformsObj.whatsapp === undefined
+          ? platformsObj.whatsapp_channel
+          : platformsObj[key];
+      const pStatus = String(info?.status || 'pending');
 
-      if (status === 'failed' && hasCachedImage) {
-        const retryBtn = document.createElement('button');
-        retryBtn.type = 'button';
-        retryBtn.className = 'btn btn-retry';
-        retryBtn.textContent = `Retry ${label}`;
-        retryBtn.addEventListener('click', () => retryPost(post.id, [key], retryBtn));
-        platformRow.appendChild(retryBtn);
+      const item = document.createElement('span');
+      item.className = 'platform-item';
+
+      const dot = document.createElement('span');
+      dot.className = `platform-dot ${pStatus}`;
+      dot.setAttribute('aria-hidden', 'true');
+
+      const name = document.createElement('span');
+      name.className = 'platform-name';
+      name.textContent = label;
+
+      const state = document.createElement('span');
+      state.className = 'platform-state';
+      state.textContent = pStatus;
+
+      item.appendChild(dot);
+      item.appendChild(name);
+      item.appendChild(state);
+
+      if (pStatus === 'failed' && hasCachedImage) {
+        const retryLink = document.createElement('button');
+        retryLink.type = 'button';
+        retryLink.className = 'link-btn';
+        retryLink.textContent = 'retry';
+        retryLink.addEventListener('click', () => retryPost(post.id, `${shortLabel} ${label}`, [key], retryLink));
+        item.appendChild(retryLink);
       }
+
+      platformList.appendChild(item);
 
       const detail = info?.error || info?.reason;
       if (detail) {
@@ -346,16 +411,22 @@ function renderPosts(posts) {
       }
     }
 
-    card.appendChild(platformRow);
+    const cdnFlag = document.createElement('span');
+    cdnFlag.className = `cdn-flag ${post.cloudinaryCleaned ? 'cleaned' : ''}`;
+    cdnFlag.textContent = post.cloudinaryCleaned ? 'CDN cleaned' : 'CDN pending';
+
+    bottom.appendChild(platformList);
+    bottom.appendChild(cdnFlag);
+    row.appendChild(bottom);
 
     if (errorReasons.length > 0) {
       const errLine = document.createElement('p');
       errLine.className = 'error-line';
-      errLine.textContent = errorReasons.join(' | ');
-      card.appendChild(errLine);
+      errLine.textContent = errorReasons.join(' · ');
+      row.appendChild(errLine);
     }
 
-    postsList.appendChild(card);
+    postsList.appendChild(row);
   }
 }
 
@@ -381,14 +452,19 @@ async function loadDashboard() {
     ]);
 
     setOffline(false);
+    setConnectionIndicator(statusData.whatsappState);
 
     statWa.textContent = String(statusData.whatsappState || 'unknown');
     statTotal.textContent = String(statusData.totalPosts ?? 0);
     statSucceeded.textContent = String(statusData.succeededPosts ?? 0);
     statFailed.textContent = String(statusData.failedPosts ?? 0);
     statScheduled.textContent = String(statusData.scheduledCount ?? 0);
-    timezoneLabel.textContent = statusData.timezone ? `Timezone: ${statusData.timezone}` : '';
-    lastUpdated.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+    timezoneLabel.textContent = statusData.timezone || '';
+    lastUpdated.textContent = new Date().toLocaleTimeString(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
 
     renderTokenHealthBanner(tokensData);
     renderSchedules(schedulesData.schedules || []);

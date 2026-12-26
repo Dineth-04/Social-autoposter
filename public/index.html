@@ -1,83 +1,93 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CSESS Auto-Poster Dashboard</title>
+  <title>CSESS Auto-Poster</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
+
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <h1>CSESS Auto-Poster</h1>
-      <p class="subtitle">WhatsApp to FB, IG, LinkedIn &amp; WA Channel</p>
-    </div>
-    <div class="topbar-actions">
-      <span id="last-updated" class="meta-text">Updating...</span>
-      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+  <header class="header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">CSESS Auto-Poster</span>
+        <span id="header-dot" class="live-pill disconnected">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="header-state">Connecting</span>
+        </span>
+      </div>
+      <div class="header-actions">
+        <span id="last-updated" class="subtle">—</span>
+        <button id="refresh-btn" class="btn btn-quiet" type="button">Refresh</button>
+      </div>
     </div>
   </header>
 
-  <main class="container">
-    <div id="token-health-banner" class="alert token-banner hidden" role="status"></div>
-
-    <div id="offline-banner" class="alert offline hidden" role="alert">
-      Server is offline or unreachable. Retrying automatically every 15 seconds...
+  <main class="shell">
+    <div id="offline-banner" class="notice notice-error hidden" role="alert">
+      Connection lost. Retrying every 15 seconds.
     </div>
 
-    <div id="alert-banner" class="alert hidden" role="status"></div>
+    <div id="token-health-banner" class="notice hidden" role="status"></div>
+    <div id="alert-banner" class="notice hidden" role="status"></div>
 
-    <section class="status-grid" aria-label="Summary metrics">
-      <div class="stat-card">
-        <span class="stat-label">WhatsApp</span>
-        <strong id="stat-wa" class="stat-value">—</strong>
+    <section class="metrics" aria-label="Overview">
+      <div class="metric">
+        <span class="metric-label">WhatsApp</span>
+        <span id="stat-wa" class="metric-value metric-text">—</span>
       </div>
-      <div class="stat-card">
-        <span class="stat-label">Total Posts</span>
-        <strong id="stat-total" class="stat-value">0</strong>
+      <div class="metric">
+        <span class="metric-label">Total</span>
+        <span id="stat-total" class="metric-value">0</span>
       </div>
-      <div class="stat-card">
-        <span class="stat-label">Succeeded</span>
-        <strong id="stat-succeeded" class="stat-value ok-text">0</strong>
+      <div class="metric">
+        <span class="metric-label">Completed</span>
+        <span id="stat-succeeded" class="metric-value tone-ok">0</span>
       </div>
-      <div class="stat-card">
-        <span class="stat-label">Failed / Partial</span>
-        <strong id="stat-failed" class="stat-value err-text">0</strong>
+      <div class="metric">
+        <span class="metric-label">Needs Attention</span>
+        <span id="stat-failed" class="metric-value tone-err">0</span>
       </div>
-      <div class="stat-card">
-        <span class="stat-label">Scheduled Queue</span>
-        <strong id="stat-scheduled" class="stat-value warn-text">0</strong>
+      <div class="metric">
+        <span class="metric-label">Scheduled</span>
+        <span id="stat-scheduled" class="metric-value tone-warn">0</span>
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="schedule-heading">
-      <div class="panel-header">
-        <h2 id="schedule-heading">Scheduled Queue</h2>
-        <span id="timezone-label" class="meta-text"></span>
+    <section class="section" aria-labelledby="queue-heading">
+      <div class="section-head">
+        <h2 id="queue-heading" class="section-title">Queue</h2>
+        <span id="timezone-label" class="subtle"></span>
       </div>
-      <div id="schedules-list" class="item-list">
-        <p class="empty-state">Loading schedule queue...</p>
+      <div id="schedules-list" class="ledger">
+        <p class="empty">Loading queue…</p>
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="posts-heading">
-      <div class="panel-header">
-        <h2 id="posts-heading">Recent Posts</h2>
-        <span class="meta-text">Auto-refreshes every 15s</span>
+    <section class="section" aria-labelledby="posts-heading">
+      <div class="section-head">
+        <h2 id="posts-heading" class="section-title">Posts</h2>
+        <span class="subtle">Auto-refresh 15s</span>
       </div>
-      <div id="filter-chips" class="chip-row" role="group" aria-label="Filter posts by status">
-        <button class="chip active" type="button" data-filter="all" aria-pressed="true">All</button>
-        <button class="chip" type="button" data-filter="completed" aria-pressed="false">Completed</button>
-        <button class="chip" type="button" data-filter="attention" aria-pressed="false">Partial/Failed</button>
-        <button class="chip" type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
-        <button class="chip" type="button" data-filter="closed" aria-pressed="false">Cancelled/Deleted</button>
-      </div>
-      <div id="posts-list" class="item-list">
-        <p class="empty-state">Loading posts...</p>
+
+      <nav id="filter-chips" class="tabs" aria-label="Filter posts by status">
+        <button class="tab active" type="button" data-filter="all" aria-pressed="true">All</button>
+        <button class="tab" type="button" data-filter="completed" aria-pressed="false">Completed</button>
+        <button class="tab" type="button" data-filter="attention" aria-pressed="false">Partial / Failed</button>
+        <button class="tab" type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
+        <button class="tab" type="button" data-filter="closed" aria-pressed="false">Closed</button>
+      </nav>
+
+      <div id="posts-list" class="ledger">
+        <p class="empty">Loading posts…</p>
       </div>
     </section>
   </main>
 
   <script type="module" src="/app.js"></script>
 </body>
+
 </html>
