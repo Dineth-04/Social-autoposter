@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CSESS Auto-Poster Dashboard</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>CSESS Auto-Poster</h1>
+      <p class="subtitle">WhatsApp to FB, IG, LinkedIn &amp; WA Channel</p>
+    </div>
+    <div class="topbar-actions">
+      <span id="last-updated" class="meta-text">Updating...</span>
+      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="offline-banner" class="alert offline hidden" role="alert">
+      Server is offline or unreachable. Retrying automatically every 15 seconds...
+    </div>
+
+    <div id="alert-banner" class="alert hidden" role="status"></div>
+
+    <section class="status-grid" aria-label="Summary metrics">
+      <div class="stat-card">
+        <span class="stat-label">WhatsApp</span>
+        <strong id="stat-wa" class="stat-value">—</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Total Posts</span>
+        <strong id="stat-total" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Succeeded</span>
+        <strong id="stat-succeeded" class="stat-value ok-text">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Failed / Partial</span>
+        <strong id="stat-failed" class="stat-value err-text">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Scheduled Queue</span>
+        <strong id="stat-scheduled" class="stat-value warn-text">0</strong>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="schedule-heading">
+      <div class="panel-header">
+        <h2 id="schedule-heading">Scheduled Queue</h2>
+        <span id="timezone-label" class="meta-text"></span>
+      </div>
+      <div id="schedules-list" class="item-list">
+        <p class="empty-state">Loading schedule queue...</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="posts-heading">
+      <div class="panel-header">
+        <h2 id="posts-heading">Recent Posts</h2>
+        <span class="meta-text">Auto-refreshes every 15s</span>
+      </div>
+      <div id="posts-list" class="item-list">
+        <p class="empty-state">Loading posts...</p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
