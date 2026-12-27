@@ -1,13 +1,13 @@
 # CSESS WhatsApp-to-Social-Media Auto-Poster
 
-A lightweight, privacy-first Node.js automation bot that turns a single approved WhatsApp group flyer into synchronized posts across **Facebook Page**, **Instagram Business**, **LinkedIn**, and a **WhatsApp Channel** — running 24/7 at **Rs. 0 cost** using only free tiers.
+A lightweight, privacy-first Node.js automation bot that turns a single approved WhatsApp group flyer into synchronized posts across **Facebook Page**, **Instagram Business**, **LinkedIn**, and a **WhatsApp Channel**, running 24/7 at **Rs. 0 cost** using only free tiers.
 
 ---
 
 ## How to Use (For Non-Technical PR Members)
 
 1. **Drop the flyer with its caption:** Send the flyer image (HD Photo or lossless PNG/JPG **Document**, under 8 MB, with a non-empty caption) into the approved WhatsApp group. **Nothing happens yet**, so your team can review the flyer and caption first.
-2. **Reply to publish or schedule:** Reply directly to that flyer message with `#post` (publish immediately) or `#post @5pm` (schedule in `Asia/Colombo`). Because you reply to the flyer, its caption stays **100% untouched** — even captions starting with `5PM`, words like `soon`, or bottom `#hashtags`.
+2. **Reply to publish or schedule:** Reply directly to that flyer message with `#post` (publish immediately) or `#post @5pm` (schedule in `Asia/Colombo`). Because you reply to the flyer, its caption stays **100% untouched** (even captions starting with `5PM`, words like `soon`, or bottom `#hashtags`).
 3. **Follow the reaction & live links reply:** The bot reacts (`⏳` working, `👀` awaiting confirmation, `✅` all done, `⚠️` partial, `❌` failed/cancelled/missed) and replies with the short code and direct clickable links (including when scheduled posts go live):
    ```text
    Post Results (P-01):
@@ -38,7 +38,7 @@ A lightweight, privacy-first Node.js automation bot that turns a single approved
 | `#post skip:linkedin` | Skip listed platforms (supports `fb`/`facebook`, `ig`/`instagram`, `li`/`linkedin`, `wa`/`whatsapp`/`channel`) |
 | `#post skip:fb,ig` | Skip multiple platforms at once |
 | `#post only:fb,wa` | Publish **only** to listed platforms (skips Cloudinary when neither FB nor IG is targeted) |
-| `#preview` / `#preview @5pm` | Dry-run preview (dimensions, Instagram `4:5`–`1.91:1` note, target platforms — zero uploads or posts) |
+| `#preview` / `#preview @5pm` | Dry-run preview (dimensions, Instagram `4:5`–`1.91:1` note, target platforms, zero uploads or posts) |
 
 Flags can be combined in any order (for example: `#post @8pm skip:linkedin force`).
 
@@ -47,15 +47,15 @@ Flags can be combined in any order (for example: `#post @8pm skip:linkedin force
 | Command | Purpose |
 | :--- | :--- |
 | `#status` | Compact uptime, WhatsApp status, queue counts, and token health check (10s cooldown, no secrets) |
-| `#queue` | Numbered list of `awaiting_confirmation` and `scheduled` posts with short codes (`P-01`, `P-02`, ...) |
-| `#reschedule P-01 @20:30` | Move a scheduled post to a new `Asia/Colombo` time (or reply `#reschedule 20:30` to the flyer) |
-| `#cancel P-01` | Cancel a pending or scheduled post and delete its temp flyer (or reply `#cancel`) |
-| `#retry P-01` | Retry **only failed** platforms (never duplicates `ok` posts; respects `ADMIN_SENDERS` & `429` cooldown) |
-| `#retry P-01 linkedin` | Retry a single failed platform on a post |
-| `#edit P-01 <new caption>` | Edit Facebook & WhatsApp Channel caption (reports manual edit required on IG & LinkedIn) |
-| `#delete P-01` | Start two-step delete (`ADMIN_SENDERS` only when set) |
-| `#delete confirm P-01 [platform]` | Confirm deletion within 2 minutes (all live platforms, or one platform only) |
-| `#help` | Show the plain-language command guide in the group |
+| `#queue` | Numbered list of `awaiting_confirmation` and `scheduled` posts (`p1`, `p2`, `p3`, ...) |
+| `#reschedule p1 @20:30` | Move a scheduled post to a new `Asia/Colombo` time (or reply `#reschedule 20:30` to the flyer) |
+| `#cancel p1` | Cancel a pending or scheduled post and delete its temp flyer (or reply `#cancel`) |
+| `#retry p1` | Retry **only failed** platforms (never duplicates `ok` posts; respects `ADMIN_SENDERS` & `429` cooldown) |
+| `#retry p1 linkedin` | Retry a single failed platform on a post |
+| `#edit p1 <new caption>` | Edit Facebook caption (notes manual edit needed on IG, LinkedIn & WA Channel) |
+| `#delete p1` | Start two-step delete (`ADMIN_SENDERS` only when set) |
+| `#delete confirm p1 [platform]` | Confirm deletion within 2 minutes (all live platforms, or one platform only) |
+| `#help` | Show the short, readable command menu |
 
 *(When `REQUIRE_CONFIRMATION=true`, or when a duplicate flyer is detected, reply `yes` / `confirm` or react `👍` to proceed, or reply `#cancel` to abort before `CONFIRM_TIMEOUT_MIN` expires.)*
 
@@ -82,13 +82,13 @@ Flags can be combined in any order (for example: `#post @8pm skip:linkedin force
           • Missed ≤15 min on reboot: runs automatically + sends Post Results reply
           • Missed >15 min on reboot: marked failed, temp file deleted + sends WhatsApp missed alert
    ▼
-3. Parallel Publisher Pipeline (src/pipeline.js) — Promise.allSettled()
+3. Parallel Publisher Pipeline (src/pipeline.js): Promise.allSettled()
    ├─► Cloudinary (keeps 100% original format/resolution; only if FB or IG targeted)
-   │     ├─► Facebook Page (Meta Graph API v27.0) — untouched original PNG/JPG + permalink lookup
-   │     └─► Instagram Business (2-step Media + Publish) — q_100 sRGB JPEG, blurred auto-pad if outside 4:5–1.91:1
+   │     ├─► Facebook Page (Meta Graph API v27.0): untouched original PNG/JPG + permalink lookup
+   │     └─► Instagram Business (2-step Media + Publish): q_100 sRGB JPEG, blurred auto-pad if outside 4:5–1.91:1
    │     └─► finally: deleteTempFlyer(publicId) with CDN invalidation
-   ├─► LinkedIn Profile (REST Images + Posts API 202611, raw bytes) — captures x-restli-id URN & URL
-   └─► WhatsApp Channel (@newsletter) — captures message key & server_id for edit/delete
+   ├─► LinkedIn Profile (REST Images + Posts API 202611, raw bytes): captures x-restli-id URN & URL
+   └─► WhatsApp Channel (@newsletter): captures message key & server_id for edit/delete
    ▼
 4. Group Reply with Live Links + Bounded Atomic History (data/posts.json, P-01..P-N)
    • Local flyers retained ONLY while awaiting confirmation, scheduled, or needing retry
@@ -115,7 +115,7 @@ Flags can be combined in any order (for example: `#post @8pm skip:linkedin force
 - **Send flyers as a WhatsApp Document** (or toggle `HD`) so WhatsApp never shrinks them before the bot receives them.
 - **Facebook & LinkedIn** receive your **100% original untouched file** (lossless PNG stays PNG for crisp text; avoid WebP on LinkedIn).
 - **Instagram** requires JPEG (`q_100` sRGB JPEG delivered via Cloudinary).
-- **Best universal aspect ratios:** **`1:1` (`1080×1080` or `1200×1200`)** or **`4:5` (`1080×1350`)** — zero padding, zero blur, zero borders on all 4 platforms.
+- **Best universal aspect ratios:** **`1:1` (`1080×1080` or `1200×1200`)** or **`4:5` (`1080×1350`)** for zero padding, zero blur, and zero borders on all 4 platforms.
 
 ---
 

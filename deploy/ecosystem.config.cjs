@@ -7,7 +7,7 @@
  * - Ampere A1 Arm Always Free: up to 2 OCPUs / 12 GB RAM total (plenty of headroom).
  *
  * IMPORTANT: Never run multiple instances (cluster mode) against the same
- * auth_info_baileys/ session folder—Baileys requires a single fork process.
+ * auth_info_baileys/ session folder; Baileys requires a single fork process.
  */
 module.exports = {
   apps: [

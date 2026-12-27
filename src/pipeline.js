@@ -48,25 +48,28 @@ const PLATFORM_SHORT_LABELS = {
 };
 
 const HELP_MESSAGE = [
-  'CSESS Auto-Poster Commands:',
-  '1. Send the flyer (HD or Document) with its normal caption.',
-  '2. Reply to that flyer with one of these commands:',
-  '• #post — Publish now using the flyer caption',
-  '• #post @5pm — Schedule in Asia/Colombo (e.g. @5pm, @20:30, at 8pm)',
-  '• #post now — Skip confirmation step',
-  '• #post force — Override duplicate-flyer warning',
-  '• #post skip:linkedin — Skip specific platforms (fb, ig, li, wa)',
-  '• #post only:fb,wa — Post only to selected platforms',
-  '• #preview — Dry-run check (no upload or publishing)',
-  '• #status — Check bot uptime, connection, queue & token health',
-  '• #queue — List pending & scheduled posts',
-  '• #reschedule <P-01> <time> — Move a scheduled post (or reply to flyer)',
-  '• #cancel <P-01> — Cancel a pending/scheduled post (or reply #cancel)',
-  '• #retry <P-01> — Retry failed platforms for a post',
-  '• #edit <P-01> <new caption> — Edit caption of a published/scheduled post',
-  '• #delete <P-01> — Delete a published post (admin only)',
-  '• #help — Show this message',
+  'Auto-Poster Help',
+  '',
+  'Publish (reply to a flyer):',
+  '#post: Post now',
+  '#post @5pm: Schedule time',
+  '#preview: Test without posting',
+  'Options: skip:fb,ig | only:fb,wa | now | force',
+  '',
+  'Manage:',
+  '#queue: Upcoming posts',
+  '#status: Bot health',
+  '#reschedule p1 @8pm: Change time',
+  '#cancel p1: Stop queued post',
+  '#retry p1: Retry failed platforms',
+  '#edit p1 <text>: Update FB caption',
+  '#delete p1: Remove live post (admin)',
 ].join('\n');
+
+function isPostRefToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  return /^(?:#?\d+|p-?\d+|[0-9a-f-]{36})$/i.test(token.trim());
+}
 
 function formatUptimeHuman(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -110,10 +113,10 @@ function shortReason(rawErr) {
   if (!rawErr) return 'Unknown error';
   const msg = safeErrorMessage(redact(rawErr));
   if (/share limit|ugc action was blocked/i.test(msg)) {
-    return 'LinkedIn daily share limit reached — try again in ~24h';
+    return 'LinkedIn daily share limit reached. Try again in ~24h';
   }
   if (/\b429\b|rate[\s-]?limit|too many requests/i.test(msg)) {
-    return 'Rate limited (HTTP 429) — wait before retrying';
+    return 'Rate limited (HTTP 429). Wait before retrying';
   }
   if (/\b401\b|\b403\b|unauthorized|expired|permission|token/i.test(msg)) {
     return 'Token expired or unauthorized';
@@ -289,7 +292,11 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
     if (!msgId) return null;
     for (const entry of pendingConfirmations.values()) {
       if (entry.done) continue;
-      if (entry.triggerMsgKey?.id === msgId || entry.previewMsgId === msgId) {
+      if (
+        entry.triggerMsgKey?.id === msgId ||
+        entry.previewMsgId === msgId ||
+        entry.flyerMsgId === msgId
+      ) {
         return entry;
       }
     }
@@ -316,7 +323,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
     await safeReact(entry.triggerMsgKey, '❌');
     await whatsapp.replyStatus(
       entry.triggerMsgKey,
-      `Post ${entry.code} cancelled — confirmation expired after ${confirmTimeoutMin} min.`
+      `Post ${entry.code} cancelled: confirmation expired after ${confirmTimeoutMin} min.`
     );
   }
 
@@ -580,7 +587,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       await safeReact(entry.triggerMsgKey, '❌');
       await whatsapp.replyStatus(
         entry.triggerMsgKey,
-        `Post ${entry.code} could not proceed — cached flyer is no longer available.`
+        `Post ${entry.code} could not proceed: cached flyer is no longer available.`
       );
       return null;
     }
@@ -594,7 +601,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       await safeReact(entry.triggerMsgKey, '❌');
       await whatsapp.replyStatus(
         entry.triggerMsgKey,
-        `Post ${entry.code} could not proceed — cached flyer was already purged.`
+        `Post ${entry.code} could not proceed: cached flyer was already purged.`
       );
       return null;
     }
@@ -779,7 +786,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
     const parsed = parseScheduleDirective({ scheduleToken: timeToken, caption: '' });
     if (!parsed.ok || !parsed.scheduledForIso) {
       const err = new Error(
-        'Invalid schedule time. Use e.g. #reschedule P-01 8:30pm or #reschedule P-01 20:30.'
+        'Invalid schedule time. Try #reschedule p1 @8:30pm or #reschedule p1 @20:30.'
       );
       err.statusCode = 400;
       throw err;
@@ -877,10 +884,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       let targetPost = null;
       let platformArg = null;
 
-      if (tokens.length >= 1 && /^P-\d+$/i.test(tokens[0])) {
-        targetPost = await store.findByIdOrCode(tokens[0]);
-        if (tokens.length >= 2) platformArg = tokens[1];
-      } else if (tokens.length >= 1 && /^[0-9a-f-]{36}$/i.test(tokens[0])) {
+      if (tokens.length >= 1 && isPostRefToken(tokens[0])) {
         targetPost = await store.findByIdOrCode(tokens[0]);
         if (tokens.length >= 2) platformArg = tokens[1];
       } else if (quotedMsgId) {
@@ -891,7 +895,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       if (!targetPost) {
         await whatsapp.replyStatus(
           rawMessage,
-          'Usage: "#retry P-01" (or reply "#retry" to the failed flyer or result message).'
+          'Usage: "#retry p1" (or reply "#retry" to the failed flyer or result message).'
         );
         return false;
       }
@@ -941,7 +945,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
         const codeArg = tokens[1];
         const scopeArg = tokens[2];
         if (!codeArg) {
-          await whatsapp.replyStatus(rawMessage, 'Usage: #delete confirm P-01 [platform]');
+          await whatsapp.replyStatus(rawMessage, 'Usage: #delete confirm p1 [platform]');
           return false;
         }
 
@@ -991,10 +995,10 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
         }
       }
 
-      // Step 1: "#delete <shortCode>" (or reply "#delete" to flyer / results)
+      // Step 1: "#delete <id>" (or reply "#delete" to flyer / results)
       let targetPost = null;
       let scopeArg = null;
-      if (tokens.length >= 1 && (/^P-\d+$/i.test(tokens[0]) || /^[0-9a-f-]{36}$/i.test(tokens[0]))) {
+      if (tokens.length >= 1 && isPostRefToken(tokens[0])) {
         targetPost = await store.findByIdOrCode(tokens[0]);
         if (tokens.length >= 2) scopeArg = tokens[1];
       } else if (quotedMsgId) {
@@ -1005,7 +1009,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       if (!targetPost) {
         await whatsapp.replyStatus(
           rawMessage,
-          'Usage: "#delete P-01" (or reply "#delete" to the flyer or result message).'
+          'Usage: "#delete p1" (or reply "#delete" to the flyer or result message).'
         );
         return false;
       }
@@ -1066,10 +1070,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       let newCaptionRaw = '';
 
       const firstSpaceMatch = trimmedArgs.match(/^(\S+)\s+([\s\S]+)$/);
-      if (
-        firstSpaceMatch &&
-        (/^P-\d+$/i.test(firstSpaceMatch[1]) || /^[0-9a-f-]{36}$/i.test(firstSpaceMatch[1]))
-      ) {
+      if (firstSpaceMatch && isPostRefToken(firstSpaceMatch[1])) {
         targetPost = await store.findByIdOrCode(firstSpaceMatch[1]);
         newCaptionRaw = firstSpaceMatch[2];
       } else if (quotedMsgId && trimmedArgs) {
@@ -1080,7 +1081,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       if (!targetPost || !newCaptionRaw.trim()) {
         await whatsapp.replyStatus(
           rawMessage,
-          'Usage: "#edit P-01 <new caption>" (or reply "#edit <new caption>" to the flyer/result).'
+          'Usage: "#edit p1 <new caption>" (or reply "#edit <new caption>" to the flyer/result).'
         );
         return false;
       }
@@ -1088,13 +1089,15 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       try {
         await safeReact(rawMessage?.key, '⏳');
         const { post, results } = await editPostCaption(targetPost.id, newCaptionRaw);
-        const lines = [`Edit Results (${post.code || post.id.slice(0, 8)}):`];
+        const lines = [`Caption Edit (Post ${post.code || post.id.slice(0, 8)}):`];
         for (const r of results) {
           const label = PLATFORM_LABELS[r.platform] || r.platform;
           if (r.ok) {
-            lines.push(`✅ ${label}: Caption updated`);
+            lines.push(`✅ ${label}: Updated`);
+          } else if (r.manual) {
+            lines.push(`⚠️ ${label}: ${r.error}`);
           } else {
-            lines.push(`ℹ️ ${label}: ${r.error}`);
+            lines.push(`❌ ${label}: ${r.error}`);
           }
         }
         const anyOk = results.some((r) => r.ok);
@@ -1120,7 +1123,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       if (!targetPost) {
         await whatsapp.replyStatus(
           rawMessage,
-          'Could not find that post. Use "#cancel P-01" or reply "#cancel" to the flyer/preview.'
+          'Could not find that post. Use "#cancel p1" or reply "#cancel" to the flyer/preview.'
         );
         return false;
       }
@@ -1157,7 +1160,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
       if (!targetPost || !timeArg) {
         await whatsapp.replyStatus(
           rawMessage,
-          'Usage: "#reschedule P-01 8:30pm" or reply "#reschedule 20:30" to the scheduled flyer.'
+          'Usage: "#reschedule p1 @20:30" or reply "#reschedule @20:30" to the scheduled flyer.'
         );
         return false;
       }
@@ -1216,6 +1219,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
   async function handleApprovedPost({
     senderJid,
     rawMessage,
+    flyerMessageId = null,
     imageBuffer,
     mimeType = 'image/jpeg',
     command = 'post',
@@ -1333,6 +1337,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
         postId: record.id,
         code: record.code,
         triggerMsgKey: rawMessage?.key || null,
+        flyerMsgId: flyerMessageId || null,
         previewMsgId: sentPreview?.id || null,
         timeoutTimer,
         targetPlatforms: selectedPlatforms,
@@ -1387,6 +1392,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
         postId: record.id,
         code: record.code,
         triggerMsgKey: rawMessage?.key || null,
+        flyerMsgId: flyerMessageId || null,
         previewMsgId: sentPreview?.id || null,
         timeoutTimer,
         targetPlatforms: selectedPlatforms,
@@ -1804,37 +1810,29 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
         results.push({
           platform,
           ok: Boolean(res?.ok),
-          error: res?.ok ? null : shortReason(res?.error || 'Facebook edit failed'),
+          manual: false,
+          error: res?.ok ? null : 'Could not update (edit manually on Facebook)',
         });
       } else if (platform === 'whatsapp') {
-        if (typeof whatsapp?.editChannelPost === 'function') {
-          const res = await whatsapp.editChannelPost(
-            { ...(info.extra || {}), remoteId: info.remoteId },
-            cleanCaption
-          );
-          results.push({
-            platform,
-            ok: Boolean(res?.ok),
-            error: res?.ok ? null : shortReason(res?.error || 'WhatsApp Channel edit failed'),
-          });
-        } else {
-          results.push({
-            platform,
-            ok: false,
-            error: 'Unsupported by current Baileys version; edit manually in WhatsApp.',
-          });
-        }
+        results.push({
+          platform,
+          ok: false,
+          manual: true,
+          error: 'Edit manually in WhatsApp',
+        });
       } else if (platform === 'instagram') {
         results.push({
           platform,
           ok: false,
-          error: 'Instagram does not allow caption edits via API — please edit manually in Instagram.',
+          manual: true,
+          error: 'Edit manually in the Instagram app',
         });
       } else if (platform === 'linkedin') {
         results.push({
           platform,
           ok: false,
-          error: 'LinkedIn image posts require manual edit (or #delete + repost — not done automatically).',
+          manual: true,
+          error: 'Edit manually in the LinkedIn app',
         });
       }
     }

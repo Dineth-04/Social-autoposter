@@ -170,7 +170,7 @@ export function analyzeInstagramAspectRatio(dimensions) {
     return {
       aspectRatio: null,
       status: 'unknown',
-      paddingNote: 'Dimensions unreadable — Cloudinary will pad only if outside 4:5 to 1.91:1.',
+      paddingNote: 'Dimensions unreadable. Cloudinary will pad only if outside 4:5 to 1.91:1.',
     };
   }
 
@@ -179,20 +179,20 @@ export function analyzeInstagramAspectRatio(dimensions) {
     return {
       aspectRatio: ar,
       status: 'pad_tall',
-      paddingNote: `Ratio ${ar.toFixed(2)}:1 is taller than 4:5 — Cloudinary will pad sides to 4:5 with a blurred background.`,
+      paddingNote: `Ratio ${ar.toFixed(2)}:1 is taller than 4:5. Cloudinary will pad sides to 4:5 with a blurred background.`,
     };
   }
   if (ar > 1.91) {
     return {
       aspectRatio: ar,
       status: 'pad_wide',
-      paddingNote: `Ratio ${ar.toFixed(2)}:1 is wider than 1.91:1 — Cloudinary will pad top/bottom to 1.91:1 with a blurred background.`,
+      paddingNote: `Ratio ${ar.toFixed(2)}:1 is wider than 1.91:1. Cloudinary will pad top/bottom to 1.91:1 with a blurred background.`,
     };
   }
   return {
     aspectRatio: ar,
     status: 'ok',
-    paddingNote: `Ratio ${ar.toFixed(2)}:1 fits Instagram (4:5 to 1.91:1) — no padding needed.`,
+    paddingNote: `Ratio ${ar.toFixed(2)}:1 fits Instagram (4:5 to 1.91:1). No padding needed.`,
   };
 }
 

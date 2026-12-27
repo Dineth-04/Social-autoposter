@@ -109,12 +109,12 @@ export function hashSenderJid(senderJid) {
 }
 
 function formatPostCode(seq) {
-  return `P-${String(seq).padStart(2, '0')}`;
+  return `p${seq}`;
 }
 
 function parseCodeSeq(code) {
   if (typeof code !== 'string') return 0;
-  const m = code.match(/^P-(\d+)$/i);
+  const m = code.trim().match(/^(?:P-?|#)?(\d+)$/i);
   return m ? Number.parseInt(m[1], 10) : 0;
 }
 
@@ -425,11 +425,16 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
       await ensureLoaded();
       if (!idOrCode || typeof idOrCode !== 'string') return null;
       const needle = idOrCode.trim();
-      const found = posts.find(
-        (p) =>
-          p.id === needle ||
-          (typeof p.code === 'string' && p.code.toLowerCase() === needle.toLowerCase())
-      );
+      const stripped = needle.replace(/^#/, '');
+      const needleSeq = parseCodeSeq(stripped);
+      const found = posts.find((p) => {
+        if (p.id === needle) return true;
+        if (typeof p.code !== 'string') return false;
+        if (p.code.toLowerCase() === stripped.toLowerCase()) return true;
+        // Match plain numbers against legacy "P-01" codes and vice versa
+        if (needleSeq > 0 && parseCodeSeq(p.code) === needleSeq) return true;
+        return false;
+      });
       return found ? cloneRecord(found) : null;
     },
 

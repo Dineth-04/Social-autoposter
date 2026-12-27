@@ -119,7 +119,7 @@ async function main() {
       console.log('\n=== WhatsApp Channels / Newsletters ===');
       if (discoveredNewsletters.size === 0) {
         console.log(
-          '(none discovered in session cache — set CHANNEL_INVITE_CODE=<invite> or TARGET_CHANNEL_ID=<id>@newsletter in your env and re-run to look up exact metadata)'
+          '(none discovered in session cache. Set CHANNEL_INVITE_CODE=<invite> or TARGET_CHANNEL_ID=<id>@newsletter in your env and re-run to look up exact metadata)'
         );
       } else {
         for (const ch of discoveredNewsletters.values()) {

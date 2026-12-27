@@ -99,7 +99,10 @@ export function formatColomboDateTime(dateOrIso) {
 }
 
 function parseSingleTimeToken(token) {
-  const trimmed = String(token || '').trim();
+  const trimmed = String(token || '')
+    .trim()
+    .replace(/^(?:@|at\s+)/i, '')
+    .trim();
   if (!trimmed) return { kind: 'none' };
 
   const m12 = trimmed.match(VALID_12H_RE);
@@ -180,7 +183,7 @@ export function parseScheduleDirective({
   if (parsed.kind !== 'valid') {
     return {
       ok: false,
-      error: `Invalid time '${candidate}'. Try #post 8pm or #post 20:30.`,
+      error: `Invalid time '${candidate}'. Try @8pm or @20:30.`,
     };
   }
 
@@ -241,6 +244,7 @@ export function createScheduler({
 }) {
   let jobs = [];
   let loaded = false;
+  let recovered = false;
   let cronTask = null;
   let ticking = false;
   let writeChain = Promise.resolve();
@@ -298,6 +302,7 @@ export function createScheduler({
 
   async function processDueJobs({ isStartupRecovery = false } = {}) {
     if (ticking) return;
+    if (!isStartupRecovery && !recovered) return;
     ticking = true;
     try {
       await ensureLoaded();
@@ -331,10 +336,19 @@ export function createScheduler({
   }
 
   return {
-    async init() {
+    async init({ deferRecovery = false } = {}) {
       await ensureLoaded();
-      await processDueJobs({ isStartupRecovery: true });
+      if (!deferRecovery) {
+        recovered = true;
+        await processDueJobs({ isStartupRecovery: true });
+      }
       return jobs.length;
+    },
+
+    async recoverOverdueJobs() {
+      if (recovered) return;
+      recovered = true;
+      await processDueJobs({ isStartupRecovery: true });
     },
 
     async addJob({ postId, runAtIso, caption, imageBuffer, mimeType = 'image/jpeg', platformsToRun = null }) {

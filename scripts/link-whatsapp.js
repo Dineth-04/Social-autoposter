@@ -81,7 +81,7 @@ async function connectSocket({ isRestartAfterPairing = false } = {}) {
     if (usePairingCode && !pairingCodeRequested && !isRestartAfterPairing && (qr || connection === 'connecting')) {
       pairingCodeRequested = true;
       try {
-        // Never write the pairing code to structured logs or files—stdout only.
+        // Never write the pairing code to structured logs or files; stdout only.
         const code = await socket.requestPairingCode(pairingPhone);
         console.log('Enter this 8-digit pairing code in WhatsApp -> Linked Devices -> Link with phone number:');
         console.log(`\n  ${code}\n`);
@@ -93,7 +93,7 @@ async function connectSocket({ isRestartAfterPairing = false } = {}) {
     }
 
     if (qr && !usePairingCode && !isRestartAfterPairing) {
-      // Terminal QR only—never persisted to logs or HTTP routes.
+      // Terminal QR only; never persisted to logs or HTTP routes.
       console.log('Scan this QR code in WhatsApp -> Linked Devices -> Link a Device:');
       qrcode.generate(qr, { small: true });
     }

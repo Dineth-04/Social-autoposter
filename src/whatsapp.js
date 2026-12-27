@@ -401,46 +401,15 @@ export function createWhatsAppClient({
   }
 
   /**
-   * Edits a WhatsApp Channel/Newsletter post using Baileys v7.3.1's verified
-   * newsletterMutation='edit' API. Requires saved { key: { id, remoteJid }, server_id }.
+   * Refuses destructive text-edit mutation on WhatsApp Channel image posts.
+   * Verified in baileys@7.3.1 (messages-send.js line 932): newsletterMutation='edit'
+   * omits media_id, so sending { text, edit } replaces the flyer image with plain text.
    */
-  async function editChannelPost(savedMeta, newCaption) {
-    if (!socket || connectionState !== 'connected') {
-      return { ok: false, error: 'WhatsApp client is not connected.' };
-    }
-
-    const msgId = savedMeta?.key?.id || savedMeta?.remoteId || null;
-    const remoteJid =
-      savedMeta?.key?.remoteJid || String(whatsappConfig.targetChannelId || '').trim();
-    const serverId = savedMeta?.server_id || newsletterServerIds.get(msgId) || null;
-
-    if (!NEWSLETTER_JID_RE.test(remoteJid)) {
-      return { ok: false, error: 'Invalid channel JID for edit.' };
-    }
-    if (!msgId) {
-      return {
-        ok: false,
-        error: 'Missing WhatsApp Channel message id; edit manually in WhatsApp.',
-      };
-    }
-
-    try {
-      await socket.sendMessage(remoteJid, {
-        text: String(newCaption || ''),
-        edit: {
-          remoteJid,
-          id: msgId,
-          fromMe: true,
-          ...(serverId ? { server_id: String(serverId) } : {}),
-        },
-      });
-      return { ok: true };
-    } catch (err) {
-      return {
-        ok: false,
-        error: `WhatsApp Channel edit failed: ${safeErrorMessage(err)}`,
-      };
-    }
+  async function editChannelPost(_savedMeta, _newCaption) {
+    return {
+      ok: false,
+      error: 'Edit manually in WhatsApp',
+    };
   }
 
   async function handleIncomingMessage(msg) {
@@ -464,6 +433,26 @@ export function createWhatsAppClient({
       whatsappConfig.allowedSenders.length > 0 &&
       !whatsappConfig.allowedSenders.includes(senderJid)
     ) {
+      return;
+    }
+
+    // Check incoming reactionMessage inside messages.upsert (Baileys v7 may deliver
+    // reactions here instead of or in addition to messages.reaction).
+    if (msg?.message?.reactionMessage && typeof onConfirmationReaction === 'function') {
+      const rx = msg.message.reactionMessage;
+      const targetKey = rx.key;
+      const emoji = typeof rx.text === 'string' ? rx.text : '';
+      if (
+        targetKey?.remoteJid === whatsappConfig.targetGroupId &&
+        targetKey?.id &&
+        emoji.startsWith('👍')
+      ) {
+        await onConfirmationReaction({
+          targetMsgId: targetKey.id,
+          emoji: '👍',
+          senderJid,
+        });
+      }
       return;
     }
 
@@ -675,6 +664,7 @@ export function createWhatsAppClient({
     if (typeof onApprovedPost === 'function') {
       await onApprovedPost({
         sourceMessageId: messageId,
+        flyerMessageId: downloadTargetMsg?.key?.id || null,
         senderJid,
         remoteJid,
         rawMessage: msg,
@@ -804,10 +794,10 @@ export function createWhatsAppClient({
           }
 
           const emoji = item?.reaction?.text || '';
-          if (emoji === '👍' && item?.key?.id) {
+          if (emoji.startsWith('👍') && item?.key?.id) {
             await onConfirmationReaction({
               targetMsgId: item.key.id,
-              emoji,
+              emoji: '👍',
               senderJid,
             });
           }

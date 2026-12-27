@@ -195,7 +195,7 @@ console.log('\n=== Security Check Report ===');
 for (const r of results) {
   const icon = r.status === 'PASS' ? 'PASS' : 'FAIL';
   if (r.status === 'FAIL') failed += 1;
-  console.log(`[${icon}] ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
+  console.log(`[${icon}] ${r.name}${r.detail ? `: ${r.detail}` : ''}`);
 }
 console.log(`\nSummary: ${results.length - failed}/${results.length} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

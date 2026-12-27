@@ -220,13 +220,13 @@ export function formatTokenAlertMessage(health) {
       : health.meta.daysRemaining !== null
         ? `${health.meta.daysRemaining} day(s) remaining`
         : 'token invalid';
-    lines.push(`• Meta: ${health.meta.status} — ${safeErrorMessage(redact(detail))}`);
+    lines.push(`• Meta: ${health.meta.status} (${safeErrorMessage(redact(detail))})`);
   }
   if (health.linkedin.status === 'invalid' || health.linkedin.status === 'warning') {
     const detail = health.linkedin.error
       ? health.linkedin.error
       : `${health.linkedin.daysRemaining} day(s) remaining (expires ${health.linkedin.expiresAt})`;
-    lines.push(`• LinkedIn: ${health.linkedin.status} — ${safeErrorMessage(redact(detail))}`);
+    lines.push(`• LinkedIn: ${health.linkedin.status} (${safeErrorMessage(redact(detail))})`);
   }
   return redact(lines.join('\n'));
 }

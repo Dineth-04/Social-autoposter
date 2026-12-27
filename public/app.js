@@ -79,9 +79,9 @@ function colomboDateKey(isoOrMs) {
 }
 
 function formatColomboTime(iso) {
-  if (!iso) return '—';
+  if (!iso) return '-';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+  if (Number.isNaN(d.getTime())) return '-';
   return d.toLocaleString(undefined, {
     timeZone: 'Asia/Colombo',
     month: 'short',
@@ -121,9 +121,9 @@ function clearAlert() {
 }
 
 function formatDateTime(iso) {
-  if (!iso) return '—';
+  if (!iso) return '-';
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
+  if (Number.isNaN(d.getTime())) return '-';
   return d.toLocaleString(undefined, {
     month: 'short',
     day: 'numeric',
@@ -193,7 +193,7 @@ function renderTokenHealthBanner(health) {
         ? 'Token expiring soon'
         : 'Token action required';
 
-  tokenHealthBanner.textContent = `${prefix} — ${parts.join(' · ')}`;
+  tokenHealthBanner.textContent = `${prefix}: ${parts.join(' · ')}`;
   tokenHealthBanner.className = `notice ${status}`;
 }
 

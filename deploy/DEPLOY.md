@@ -3,7 +3,7 @@
 This guide covers deploying the CSESS WhatsApp-to-Social-Media Auto-Poster securely on an **Oracle Cloud Always Free** Linux VM (**Ubuntu** or **Oracle Linux**).
 
 > **Always Free VM sizing**
-> - **AMD E2.1.Micro**: 1 GB RAM — use `max_memory_restart: "350M"` in `deploy/ecosystem.config.cjs`.
+> - **AMD E2.1.Micro**: 1 GB RAM (use `max_memory_restart: "350M"` in `deploy/ecosystem.config.cjs`).
 > - **Ampere A1 Arm**: Always Free includes up to **2 OCPUs / 12 GB RAM total**, giving generous headroom with lower OOM risk.
 
 ---

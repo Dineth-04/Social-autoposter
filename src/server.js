@@ -425,17 +425,13 @@ async function main() {
     pendingDir: config.paths.pendingDir,
     timezone: config.timezone,
     onDue: async (job) => {
-      if (pipeline) {
-        await pipeline.runScheduledJob(job);
-      }
+      await pipeline.runScheduledJob(job);
     },
     onMissed: async (job) => {
-      if (pipeline) {
-        await pipeline.markScheduledJobMissed(job);
-      }
+      await pipeline.markScheduledJobMissed(job);
     },
   });
-  await scheduler.init();
+  await scheduler.init({ deferRecovery: true });
 
   const whatsapp = createWhatsAppClient({
     whatsappConfig: config.whatsapp,
@@ -461,9 +457,9 @@ async function main() {
       }
     },
     onConnected: async () => {
-      if (pipeline) {
-        await pipeline.flushMissedAlerts();
-      }
+      // Recover overdue jobs only AFTER pipeline exists and WhatsApp is connected
+      await scheduler.recoverOverdueJobs();
+      await pipeline.flushMissedAlerts();
     },
   });
 
@@ -481,6 +477,12 @@ async function main() {
   });
 
   scheduler.start();
+  // Fallback in case WhatsApp takes >20s to connect on boot so overdue FB/IG/LI jobs still run
+  setTimeout(() => {
+    scheduler.recoverOverdueJobs().catch((err) => {
+      logger.error('Fallback overdue recovery failed', { error: safeErrorMessage(err) });
+    });
+  }, 20_000).unref();
   store.startCleanupJob({
     pendingDir: config.paths.pendingDir,
     retryCacheHours: config.workflow.retryCacheHours,
