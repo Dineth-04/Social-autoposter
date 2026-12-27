@@ -4,7 +4,7 @@ A lightweight, privacy-first Node.js automation bot that turns a single approved
 
 ---
 
-## How to Use (For Non-Technical PR Members)
+## How to Use 
 
 1. **Drop the flyer with its caption:** Send the flyer image (HD Photo or lossless PNG/JPG **Document**, under 8 MB, with a non-empty caption) into the approved WhatsApp group. **Nothing happens yet**, so your team can review the flyer and caption first.
 2. **Reply to publish or schedule:** Reply directly to that flyer message with `#post` (publish immediately) or `#post @5pm` (schedule in `Asia/Colombo`). Because you reply to the flyer, its caption stays **100% untouched** (even captions starting with `5PM`, words like `soon`, or bottom `#hashtags`).
