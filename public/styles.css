@@ -770,7 +770,14 @@ body {
     border-bottom: none;
   }
   .header-inner {
-    padding: 0 18px;
+    height: auto;
+    min-height: 70px;
+    padding: 12px 18px;
+    flex-wrap: wrap;
+  }
+  .header-actions {
+    flex-wrap: wrap;
+    gap: 10px;
   }
   .shell {
     padding: 22px 18px 48px;

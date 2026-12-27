@@ -10,7 +10,7 @@ A lightweight, privacy-first Node.js automation bot that turns a single approved
 2. **Reply to publish or schedule:** Reply directly to that flyer message with `#post` (publish immediately) or `#post @5pm` (schedule in `Asia/Colombo`). Because you reply to the flyer, its caption stays **100% untouched** (even captions starting with `5PM`, words like `soon`, or bottom `#hashtags`).
 3. **Follow the reaction & live links reply:** The bot reacts (`⏳` working, `👀` awaiting confirmation, `✅` all done, `⚠️` partial, `❌` failed/cancelled/missed) and replies with the short code and direct clickable links (including when scheduled posts go live):
    ```text
-   Post Results (P-01):
+   Post Results (p1):
    ✅ Facebook: https://...
    ✅ Instagram: https://...
    ⏭️ LinkedIn (skipped)
@@ -88,13 +88,13 @@ Flags can be combined in any order (for example: `#post @8pm skip:linkedin force
    │     └─► Instagram Business (2-step Media + Publish): q_100 sRGB JPEG, blurred auto-pad if outside 4:5–1.91:1
    │     └─► finally: deleteTempFlyer(publicId) with CDN invalidation
    ├─► LinkedIn Profile (REST Images + Posts API 202611, raw bytes): captures x-restli-id URN & URL
-   └─► WhatsApp Channel (@newsletter): captures message key & server_id for edit/delete
+   └─► WhatsApp Channel (@newsletter): captures message key & server_id for delete
    ▼
-4. Group Reply with Live Links + Bounded Atomic History (data/posts.json, P-01..P-N)
+4. Group Reply with Live Links + Bounded Atomic History (data/posts.json, p1, p2, ...)
    • Local flyers retained ONLY while awaiting confirmation, scheduled, or needing retry
    • Auto-purged immediately on completion/cancel, or hourly past RETRY_CACHE_HOURS
    • Daily Token Health check (Meta /debug_token + 60-day LinkedIn countdown)
-   • Hardened localhost dashboard (127.0.0.1:3000): List & Calendar views, CSV export, Retry/Cancel/Delete
+   • Hardened localhost dashboard (127.0.0.1:3000): List & Calendar views, CSV export, Retry/Cancel/Delete, confirmed Reset
 ```
 
 ### Free Stack (Rs. 0 Total Cost)

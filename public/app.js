@@ -23,6 +23,7 @@ const schedulesList = document.getElementById('schedules-list');
 const postsList = document.getElementById('posts-list');
 const filterChips = document.getElementById('filter-chips');
 const refreshBtn = document.getElementById('refresh-btn');
+const resetBtn = document.getElementById('reset-btn');
 const exportCsvBtn = document.getElementById('export-csv-btn');
 const viewListBtn = document.getElementById('view-list-btn');
 const viewCalendarBtn = document.getElementById('view-calendar-btn');
@@ -773,6 +774,61 @@ if (filterChips) {
     }
     renderPosts(cachedPosts);
   });
+}
+
+async function resetDashboardState() {
+  if (!resetBtn) return;
+  const confirmed = window.confirm(
+    'Reset all bot state?\n\n' +
+      'This will clear post history (next post starts at p1), scheduled queue, pending confirmations, cached flyers, and seen-message cache.\n\n' +
+      'Your WhatsApp connection and .env settings will NOT be affected.'
+  );
+  if (!confirmed) return;
+
+  resetBtn.disabled = true;
+  clearAlert();
+  try {
+    const res = await fetch('/api/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showAlert(data.error || `Reset failed (HTTP ${res.status}).`, 'error');
+      return;
+    }
+
+    if (calendarDetail) {
+      calendarDetail.classList.add('hidden');
+      calendarDetail.replaceChildren();
+    }
+    activeFilter = 'all';
+    if (filterChips) {
+      for (const chip of filterChips.querySelectorAll('button[data-filter]')) {
+        const isAll = chip.getAttribute('data-filter') === 'all';
+        chip.classList.toggle('active', isAll);
+        chip.setAttribute('aria-pressed', String(isAll));
+      }
+    }
+
+    const clearedParts = [
+      `${data.clearedPosts ?? 0} posts`,
+      `${data.clearedJobs ?? 0} scheduled jobs`,
+      `${data.removedFiles ?? 0} cached files`,
+    ];
+    showAlert(`State reset complete (cleared ${clearedParts.join(', ')}).`, 'ok');
+    await loadDashboard();
+  } catch {
+    setOffline(true);
+    showAlert('Network error while resetting state.', 'error');
+  } finally {
+    resetBtn.disabled = false;
+  }
+}
+
+if (resetBtn) {
+  resetBtn.addEventListener('click', resetDashboardState);
 }
 
 refreshBtn.addEventListener('click', () => {

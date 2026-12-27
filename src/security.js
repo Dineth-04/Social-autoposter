@@ -708,6 +708,13 @@ export function createPersistentDeduplicationStore({
     size() {
       return ids.size;
     },
+    async clear() {
+      const cleared = ids.size;
+      ids.clear();
+      loaded = true;
+      await persist();
+      return cleared;
+    },
   };
 }
 

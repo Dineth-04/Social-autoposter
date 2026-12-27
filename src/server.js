@@ -394,6 +394,20 @@ export function createApp({
     }
   });
 
+  app.post('/api/reset', retryLimiter, async (req, res, next) => {
+    try {
+      if (req.body?.confirm !== true) {
+        res.status(400).json({ error: 'Confirmation required to reset state.' });
+        return;
+      }
+      const summary = await pipeline.resetState();
+      logger.info('Dashboard state reset completed', summary);
+      res.json({ ok: true, ...summary });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use(express.static(publicDir, { index: 'index.html' }));
 
   app.use((err, _req, res, _next) => {

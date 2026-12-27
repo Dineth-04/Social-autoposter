@@ -408,6 +408,30 @@ export function createScheduler({
       return safeJob;
     },
 
+    async reset() {
+      await ensureLoaded();
+      const clearedJobs = jobs.length;
+      jobs = [];
+      let removedFiles = 0;
+      try {
+        await ensurePendingDir(pendingDir);
+        const entries = await fs.readdir(pendingDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isFile()) continue;
+          const deleted = await deletePendingFlyer(pendingDir, entry.name);
+          if (deleted) removedFiles += 1;
+        }
+      } catch (err) {
+        if (err.code !== 'ENOENT') {
+          logger.warn('Pending directory cleanup failed during reset', {
+            error: safeErrorMessage(err),
+          });
+        }
+      }
+      await persist();
+      return { clearedJobs, removedFiles };
+    },
+
     start() {
       if (cronTask) return;
       cronTask = cron.schedule(

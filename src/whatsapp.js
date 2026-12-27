@@ -842,5 +842,11 @@ export function createWhatsAppClient({
     replyStatus,
     replyWithKey,
     reactStatus,
+    async clearSeenMessages() {
+      if (typeof seenStore.clear === 'function') {
+        return seenStore.clear();
+      }
+      return 0;
+    },
   };
 }

@@ -139,7 +139,7 @@ function resultReactionForStatus(status) {
 
 /**
  * Formats the concise WhatsApp group confirmation reply:
- * Post Results (P-01):
+ * Post Results (p1):
  * ✅ Facebook
  * ✅ Instagram
  * ❌ LinkedIn (Token expired or unauthorized)
@@ -1846,6 +1846,47 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
     return { post: updated, results };
   }
 
+  async function resetState() {
+    for (const entry of pendingConfirmations.values()) {
+      entry.done = true;
+      clearTimeout(entry.timeoutTimer);
+    }
+    const clearedConfirmations = pendingConfirmations.size;
+    pendingConfirmations.clear();
+
+    for (const del of pendingDeletes.values()) {
+      clearTimeout(del.timer);
+    }
+    const clearedDeletes = pendingDeletes.size;
+    pendingDeletes.clear();
+
+    missedAlertsQueue.length = 0;
+    resultMsgToPostId.clear();
+    retryLocks.clear();
+
+    const schedRes =
+      scheduler && typeof scheduler.reset === 'function'
+        ? await scheduler.reset()
+        : { clearedJobs: 0, removedFiles: 0 };
+    const storeRes =
+      store && typeof store.reset === 'function'
+        ? await store.reset()
+        : { clearedPosts: 0 };
+    const clearedSeen =
+      whatsapp && typeof whatsapp.clearSeenMessages === 'function'
+        ? await whatsapp.clearSeenMessages()
+        : 0;
+
+    return {
+      clearedPosts: storeRes?.clearedPosts || 0,
+      clearedJobs: schedRes?.clearedJobs || 0,
+      removedFiles: schedRes?.removedFiles || 0,
+      clearedConfirmations,
+      clearedDeletes,
+      clearedSeen,
+    };
+  }
+
   return {
     handleApprovedPost,
     handleConfirmationReply,
@@ -1856,6 +1897,7 @@ export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth
     editPostCaption,
     cancelPost,
     reschedulePost,
+    resetState,
     formatQueueReply,
     formatStatusReply,
     runScheduledJob,

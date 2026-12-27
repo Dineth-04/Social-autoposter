@@ -602,6 +602,15 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
 
     runRetryCacheCleanup,
 
+    async reset() {
+      await ensureLoaded();
+      const clearedPosts = posts.length;
+      posts = [];
+      nextSeq = 1;
+      await enqueueWrite();
+      return { clearedPosts };
+    },
+
     startCleanupJob({ pendingDir, retryCacheHours = 24, timezone = 'Asia/Colombo' }) {
       if (cleanupTask) return;
       cleanupTask = cron.schedule(
