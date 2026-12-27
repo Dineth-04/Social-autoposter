@@ -121,6 +121,14 @@ export function loadConfig(env = process.env) {
     7,
     'TOKEN_WARN_DAYS'
   );
+  const duplicateWindowHours = parseNonNegativeInt(
+    env.DUPLICATE_WINDOW_HOURS,
+    24,
+    'DUPLICATE_WINDOW_HOURS'
+  );
+  const rawWaChannelUrl = (env.WA_CHANNEL_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  const waChannelPublicUrl =
+    rawWaChannelUrl && rawWaChannelUrl.startsWith('https://') ? rawWaChannelUrl : '';
   const linkedinTokenIssuedAt = parseOptionalDate(
     env.LINKEDIN_TOKEN_ISSUED_AT,
     'LINKEDIN_TOKEN_ISSUED_AT'
@@ -146,6 +154,7 @@ export function loadConfig(env = process.env) {
     whatsapp: Object.freeze({
       targetGroupId: env.TARGET_GROUP_ID.trim(),
       targetChannelId: env.TARGET_CHANNEL_ID.trim(),
+      publicChannelUrl: waChannelPublicUrl,
       allowedSenders: Object.freeze(parseCsvList(env.ALLOWED_SENDERS)),
       adminSenders: Object.freeze(parseCsvList(env.ADMIN_SENDERS)),
       postCooldownMs,
@@ -156,6 +165,7 @@ export function loadConfig(env = process.env) {
       confirmTimeoutMin,
       retryCacheHours,
       tokenWarnDays,
+      duplicateWindowHours,
     }),
     cloudinary: Object.freeze({
       cloudName: env.CLOUDINARY_CLOUD_NAME.trim(),

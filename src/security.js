@@ -17,9 +17,9 @@ export const DEFAULT_HOURLY_POST_LIMIT = 20;
 const POST_COMMAND_PREFIX_RE = /^\s*#(post|preview)(?:\s+|$)/i;
 
 // Optional inline schedule token immediately following command/flags:
-// e.g. "8pm", "8:30 pm", "20:30", "20:30:00", or "2026-12-27 20:30"
+// e.g. "@5pm", "at 8pm", "8pm", "8:30 pm", "@20:30", "20:30"
 const LEADING_SCHEDULE_TOKEN_RE =
-  /^\s*(?:(?:\d{4}-\d{2}-\d{2}[T\s]+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s?[ap]m)?|(?:1[0-2]|0?[1-9])\s?[ap]m)(?:\s+|$)/i;
+  /^\s*(?:@|at\s+)?(?:(?:\d{4}-\d{2}-\d{2}[T\s]+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s?[ap]m)?|(?:1[0-2]|0?[1-9])\s?[ap]m)(?:\s+|$)/i;
 
 const PLATFORM_ALIAS_MAP = {
   fb: 'facebook',
@@ -243,13 +243,14 @@ export function extractPostCommand(rawCaption) {
   const command = cmdMatch[1].toLowerCase();
   let remainder = rawCaption.slice(cmdMatch[0].length);
   let skipConfirm = false;
+  let force = false;
   let scheduleToken = null;
   const onlySet = new Set();
   const skipSet = new Set();
   let hasOnlyFlag = false;
 
   // Consume optional leading flags in any order
-  for (let i = 0; i < 10; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     const trimmed = remainder.replace(/^[ \t]+/, '');
     if (!trimmed) {
       remainder = '';
@@ -261,6 +262,14 @@ export function extractPostCommand(rawCaption) {
     if (nowMatch && !skipConfirm && !scheduleToken) {
       skipConfirm = true;
       remainder = trimmed.slice(nowMatch[0].length);
+      continue;
+    }
+
+    // Check "force" duplicate-override flag (e.g. "#post force ...")
+    const forceMatch = trimmed.match(/^force(?:\s+|$)/i);
+    if (forceMatch && !force && !scheduleToken) {
+      force = true;
+      remainder = trimmed.slice(forceMatch[0].length);
       continue;
     }
 
@@ -354,11 +363,11 @@ export function extractPostCommand(rawCaption) {
       continue;
     }
 
-    // Check leading schedule token (only once)
-    if (!scheduleToken) {
+    // Check leading schedule token (only once, and never after explicit "now")
+    if (!scheduleToken && !skipConfirm) {
       const schedMatch = trimmed.match(LEADING_SCHEDULE_TOKEN_RE);
       if (schedMatch) {
-        scheduleToken = schedMatch[0].trim();
+        scheduleToken = schedMatch[0].trim().replace(/^(?:@|at\s+)/i, '').trim();
         remainder = trimmed.slice(schedMatch[0].length);
         continue;
       }
@@ -391,6 +400,7 @@ export function extractPostCommand(rawCaption) {
     command,
     error: null,
     skipConfirm,
+    force,
     targetPlatforms,
     scheduleToken,
     caption: sanitizeCaption(remainder),
@@ -712,4 +722,27 @@ export function computeContentHash(buffer, caption = '') {
     .update(caption, 'utf8')
     .digest('hex')
     .slice(0, 24);
+}
+
+/**
+ * Computes the full SHA-256 hex digest of an image buffer purely in memory.
+ */
+export function computeImageSha256(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return null;
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+/**
+ * Strictly validates that a value is a safe HTTPS URL (rejects javascript:, data:, http:).
+ */
+export function isSafeHttpsUrl(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }

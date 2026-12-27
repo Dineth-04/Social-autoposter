@@ -109,11 +109,11 @@ export async function uploadTempFlyer(imageBuffer, mimeType = 'image/jpeg') {
       folder: TEMP_FOLDER,
       public_id: randomId,
       resource_type: 'image',
-      format: 'jpg',
       overwrite: true,
       unique_filename: false,
       timeout: UPLOAD_TIMEOUT_MS,
-      // Upload untouched original bytes (no server-side resize/pad on the stored asset)
+      // Keep 100% original format & bytes (lossless PNG stays PNG for Facebook;
+      // buildInstagramUrl() converts to q_100 sRGB JPEG only for Instagram).
     };
 
     let settled = false;

@@ -6,6 +6,9 @@ import {
   sanitizeCaption,
   getImageDimensions,
   analyzeInstagramAspectRatio,
+  computeImageSha256,
+  isSafeHttpsUrl,
+  createCooldownLimiter,
 } from './security.js';
 import { uploadTempFlyer, deleteTempFlyer } from './cloudinary.js';
 import {
@@ -46,12 +49,16 @@ const PLATFORM_SHORT_LABELS = {
 
 const HELP_MESSAGE = [
   'CSESS Auto-Poster Commands:',
-  '• #post <caption> — Send an image to publish now',
-  '• #post 8pm <caption> — Schedule in Asia/Colombo (e.g. 8pm, 8:30pm, 20:30)',
-  '• #post now <caption> — Skip confirmation step',
-  '• #post skip:linkedin <caption> — Skip specific platforms (fb, ig, li, wa)',
-  '• #post only:fb,wa <caption> — Post only to selected platforms',
-  '• #preview <caption> — Dry-run check (no upload or publishing)',
+  '1. Send the flyer (HD or Document) with its normal caption.',
+  '2. Reply to that flyer with one of these commands:',
+  '• #post — Publish now using the flyer caption',
+  '• #post @5pm — Schedule in Asia/Colombo (e.g. @5pm, @20:30, at 8pm)',
+  '• #post now — Skip confirmation step',
+  '• #post force — Override duplicate-flyer warning',
+  '• #post skip:linkedin — Skip specific platforms (fb, ig, li, wa)',
+  '• #post only:fb,wa — Post only to selected platforms',
+  '• #preview — Dry-run check (no upload or publishing)',
+  '• #status — Check bot uptime, connection, queue & token health',
   '• #queue — List pending & scheduled posts',
   '• #reschedule <P-01> <time> — Move a scheduled post (or reply to flyer)',
   '• #cancel <P-01> — Cancel a pending/scheduled post (or reply #cancel)',
@@ -60,6 +67,29 @@ const HELP_MESSAGE = [
   '• #delete <P-01> — Delete a published post (admin only)',
   '• #help — Show this message',
 ].join('\n');
+
+function formatUptimeHuman(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const parts = [];
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0 || days > 0) parts.push(`${hours}h`);
+  if (mins > 0 || days > 0 || hours > 0) parts.push(`${mins}m`);
+  if (parts.length === 0) parts.push(`${s}s`);
+  return parts.join(' ');
+}
+
+function formatRelativeAgo(isoTimestamp, nowMs = Date.now()) {
+  const ts = new Date(isoTimestamp).getTime();
+  if (!Number.isFinite(ts)) return 'recently';
+  const diffMin = Math.max(0, Math.round((nowMs - ts) / 60_000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `about ${diffMin} min${diffMin === 1 ? '' : 's'} ago`;
+  const diffHours = Math.round(diffMin / 60);
+  return `about ${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
+}
 
 function normalizePlatformKey(name) {
   if (!name || typeof name !== 'string') return null;
@@ -122,7 +152,8 @@ export function formatPostResultsMessage(platformResults = {}, postCode = null) 
         ? platformResults.whatsapp_channel
         : platformResults[key];
     if (info?.status === 'ok') {
-      lines.push(`✅ ${label}`);
+      const liveUrl = info.url ?? info.extra?.url ?? null;
+      lines.push(isSafeHttpsUrl(liveUrl) ? `✅ ${label}: ${liveUrl}` : `✅ ${label}`);
     } else if (info?.status === 'failed') {
       const detail = info.error || info.reason;
       lines.push(`❌ ${label}${detail ? ` (${detail})` : ''}`);
@@ -171,19 +202,26 @@ export function formatDryRunPreview({
  * - Preserves remoteId, extra, attempts, lastAttemptAt, and error per platform
  * - Local temp copy inside data/pending/ (UUID, chmod 0700) only while needed
  */
-export function createPipeline({ config, store, scheduler, whatsapp }) {
+export function createPipeline({ config, store, scheduler, whatsapp, tokenHealth = null }) {
   const pendingDir =
     config?.paths?.pendingDir || path.resolve(process.cwd(), 'data', 'pending');
   const requireConfirmation = Boolean(config?.workflow?.requireConfirmation);
   const confirmTimeoutMin = Number.isFinite(config?.workflow?.confirmTimeoutMin)
     ? config.workflow.confirmTimeoutMin
     : 5;
+  const duplicateWindowHours = Number.isFinite(config?.workflow?.duplicateWindowHours)
+    ? config.workflow.duplicateWindowHours
+    : 24;
+  // 10s cooldown on #status so it cannot spam the group
+  const statusLimiter = createCooldownLimiter(10_000, 10, 60);
 
   // Active awaiting_confirmation entries keyed by postId
   const pendingConfirmations = new Map();
   // Active two-step #delete confirmations keyed by postId (2-minute TTL)
   const pendingDeletes = new Map();
   const DELETE_CONFIRM_MS = 2 * 60_000;
+  // Queued notifications for scheduled posts that expired while the server was offline
+  const missedAlertsQueue = [];
   // Concurrency lock preventing simultaneous retries of the same postId
   const retryLocks = new Set();
   // Maps bot result reply msgId -> postId (bounded FIFO) so replying "#retry" to results works
@@ -289,6 +327,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
     caption,
     platformsToRun = PLATFORM_KEYS,
   }) {
+    if (typeof caption !== 'string' || !caption.trim()) {
+      const err = new Error('Caption is required. Posts without a caption cannot be published.');
+      err.statusCode = 400;
+      throw err;
+    }
     const existingBefore = await store.getById(postId);
     const attemptAt = new Date().toISOString();
 
@@ -334,10 +377,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
               platform: 'facebook',
               ok: Boolean(res?.ok),
               remoteId: res?.ok ? (res.remoteId ?? res.id ?? null) : null,
+              url: res?.ok && isSafeHttpsUrl(res.url) ? res.url : null,
               extra: res?.ok && res.extra ? res.extra : {},
               error: res?.ok ? null : shortReason(res?.error),
             }),
-            (err) => ({ platform: 'facebook', ok: false, remoteId: null, extra: {}, error: shortReason(err) })
+            (err) => ({ platform: 'facebook', ok: false, remoteId: null, url: null, extra: {}, error: shortReason(err) })
           )
         );
       }
@@ -353,10 +397,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
               platform: 'instagram',
               ok: Boolean(res?.ok),
               remoteId: res?.ok ? (res.remoteId ?? res.id ?? null) : null,
+              url: res?.ok && isSafeHttpsUrl(res.url) ? res.url : null,
               extra: res?.ok && res.extra ? res.extra : {},
               error: res?.ok ? null : shortReason(res?.error),
             }),
-            (err) => ({ platform: 'instagram', ok: false, remoteId: null, extra: {}, error: shortReason(err) })
+            (err) => ({ platform: 'instagram', ok: false, remoteId: null, url: null, extra: {}, error: shortReason(err) })
           )
         );
       }
@@ -366,7 +411,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
         return settledMeta.map((s) =>
           s.status === 'fulfilled'
             ? s.value
-            : { platform: 'unknown', ok: false, remoteId: null, extra: {}, error: shortReason(s.reason) }
+            : { platform: 'unknown', ok: false, remoteId: null, url: null, extra: {}, error: shortReason(s.reason) }
         );
       } finally {
         if (uploaded?.publicId) {
@@ -386,10 +431,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
             platform: 'linkedin',
             ok: Boolean(res?.ok),
             remoteId: res?.ok ? (res.remoteId ?? res.id ?? null) : null,
+            url: res?.ok && isSafeHttpsUrl(res.url) ? res.url : null,
             extra: res?.ok && res.extra ? res.extra : {},
             error: res?.ok ? null : shortReason(res?.error),
           }),
-          (err) => ({ platform: 'linkedin', ok: false, remoteId: null, extra: {}, error: shortReason(err) })
+          (err) => ({ platform: 'linkedin', ok: false, remoteId: null, url: null, extra: {}, error: shortReason(err) })
         )
       : Promise.resolve(null);
 
@@ -401,10 +447,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
               platform: 'whatsapp',
               ok: true,
               remoteId: res?.remoteId ?? res?.id ?? null,
+              url: isSafeHttpsUrl(res?.url) ? res.url : null,
               extra: res?.extra && typeof res.extra === 'object' ? res.extra : {},
               error: null,
             }),
-            (err) => ({ platform: 'whatsapp', ok: false, remoteId: null, extra: {}, error: shortReason(err) })
+            (err) => ({ platform: 'whatsapp', ok: false, remoteId: null, url: null, extra: {}, error: shortReason(err) })
           )
       : Promise.resolve(null);
 
@@ -420,6 +467,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
           platformUpdates[item.platform] = {
             status: item.ok ? 'ok' : 'failed',
             remoteId: item.ok ? item.remoteId : existingBefore?.platforms?.[item.platform]?.remoteId || null,
+            url: item.ok ? item.url : existingBefore?.platforms?.[item.platform]?.url || null,
             extra: item.ok ? item.extra : existingBefore?.platforms?.[item.platform]?.extra || {},
             error: item.ok ? null : item.error,
             attempts: prevAttempts(item.platform) + 1,
@@ -445,10 +493,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
       const item =
         linkedinSettled.status === 'fulfilled' && linkedinSettled.value
           ? linkedinSettled.value
-          : { ok: false, remoteId: null, extra: {}, error: shortReason(linkedinSettled.reason) };
+          : { ok: false, remoteId: null, url: null, extra: {}, error: shortReason(linkedinSettled.reason) };
       platformUpdates.linkedin = {
         status: item.ok ? 'ok' : 'failed',
         remoteId: item.ok ? item.remoteId : existingBefore?.platforms?.linkedin?.remoteId || null,
+        url: item.ok ? item.url : existingBefore?.platforms?.linkedin?.url || null,
         extra: item.ok ? item.extra : existingBefore?.platforms?.linkedin?.extra || {},
         error: item.ok ? null : item.error,
         attempts: prevAttempts('linkedin') + 1,
@@ -460,10 +509,11 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
       const item =
         waSettled.status === 'fulfilled' && waSettled.value
           ? waSettled.value
-          : { ok: false, remoteId: null, extra: {}, error: shortReason(waSettled.reason) };
+          : { ok: false, remoteId: null, url: null, extra: {}, error: shortReason(waSettled.reason) };
       platformUpdates.whatsapp = {
         status: item.ok ? 'ok' : 'failed',
         remoteId: item.ok ? item.remoteId : existingBefore?.platforms?.whatsapp?.remoteId || null,
+        url: item.ok ? item.url : existingBefore?.platforms?.whatsapp?.url || null,
         extra: item.ok ? item.extra : existingBefore?.platforms?.whatsapp?.extra || {},
         error: item.ok ? null : item.error,
         attempts: prevAttempts('whatsapp') + 1,
@@ -756,9 +806,54 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
     return { post: updated, displayTime: parsed.displayTime };
   }
 
+  async function formatStatusReply() {
+    const allPosts = await store.list();
+    const scheduledCount = allPosts.filter((p) => p.status === 'scheduled').length;
+    const awaitingCount = allPosts.filter((p) => p.status === 'awaiting_confirmation').length;
+    const waRawState =
+      typeof whatsapp?.getState === 'function' ? whatsapp.getState() : 'disconnected';
+    const waLabel = waRawState === 'connected' ? 'Connected' : 'Reconnecting';
+
+    const health =
+      tokenHealth && typeof tokenHealth.getHealth === 'function'
+        ? tokenHealth.getHealth()
+        : null;
+
+    const describeToken = (entry, fallbackLabel) => {
+      if (!entry || !entry.configured) return `${fallbackLabel}: Not configured`;
+      if (entry.status === 'invalid') return `${fallbackLabel}: Invalid / expired`;
+      if (entry.status === 'warning') {
+        return entry.daysRemaining !== null
+          ? `${fallbackLabel}: Warning (${entry.daysRemaining}d left)`
+          : `${fallbackLabel}: Warning: expiring soon`;
+      }
+      if (entry.neverExpires) return `${fallbackLabel}: OK (never expires)`;
+      if (entry.daysRemaining !== null) return `${fallbackLabel}: ${entry.daysRemaining}d left`;
+      return `${fallbackLabel}: OK`;
+    };
+
+    const lines = [
+      'Bot Status:',
+      `• Uptime: ${formatUptimeHuman(process.uptime())}`,
+      `• WhatsApp: ${waLabel}`,
+      `• Queue: ${scheduledCount} scheduled, ${awaitingCount} awaiting confirmation`,
+      `• ${describeToken(health?.meta, 'Meta')}`,
+      `• ${describeToken(health?.linkedin, 'LinkedIn')}`,
+    ];
+    return redact(lines.join('\n'));
+  }
+
   async function handleTextCommand({ command, args, quotedMsgId, senderJid, rawMessage }) {
     if (command === '#help') {
       await whatsapp.replyStatus(rawMessage, HELP_MESSAGE);
+      return true;
+    }
+
+    if (command === '#status') {
+      const rate = statusLimiter.checkAndMark(rawMessage?.key?.remoteJid || 'group');
+      if (!rate.allowed) return false;
+      const statusText = await formatStatusReply();
+      await whatsapp.replyStatus(rawMessage, statusText);
       return true;
     }
 
@@ -1125,6 +1220,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
     mimeType = 'image/jpeg',
     command = 'post',
     skipConfirm = false,
+    force = false,
     targetPlatforms = null,
     scheduleToken = null,
     caption: rawCaption = '',
@@ -1143,7 +1239,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
 
     const scheduleResult = parseScheduleDirective({
       scheduleToken,
-      caption: cleanInputCaption,
+      caption: '',
     });
     if (!scheduleResult.ok) {
       await safeReact(rawMessage?.key, '❌');
@@ -1151,9 +1247,19 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
       return null;
     }
 
-    const finalCaption = sanitizeCaption(scheduleResult.caption);
+    const finalCaption = cleanInputCaption;
+    if (!finalCaption || !finalCaption.trim()) {
+      await safeReact(rawMessage?.key, '❌');
+      const cmdWord = command === 'preview' ? '#preview' : '#post';
+      await whatsapp.replyStatus(
+        rawMessage,
+        `Caption is required. Add text after ${cmdWord} (e.g. ${cmdWord} Join us this Friday!).`
+      );
+      return null;
+    }
     const isScheduled = Boolean(scheduleResult.scheduledForIso);
     const resolvedMime = mediaMeta.mime || mimeType;
+    const imageHash = computeImageSha256(imageBuffer);
 
     // DRY-RUN PREVIEW (#preview): no Cloudinary upload, no disk write, no publishing
     if (command === 'preview') {
@@ -1179,6 +1285,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
         {
           status: selectedPlatforms.includes(p) ? 'pending' : 'skipped',
           remoteId: null,
+          url: null,
           extra: {},
           error: null,
           attempts: 0,
@@ -1186,6 +1293,60 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
         },
       ])
     );
+
+    // Duplicate-flyer check (SHA-256) unless user explicitly wrote "#post force"
+    const duplicatePost =
+      !force && duplicateWindowHours > 0 && typeof store.findRecentByImageHash === 'function'
+        ? await store.findRecentByImageHash(imageHash, duplicateWindowHours)
+        : null;
+
+    if (duplicatePost) {
+      const saved = await savePendingFlyer(pendingDir, imageBuffer, resolvedMime);
+      const record = await store.create({
+        caption: finalCaption,
+        scheduledFor: scheduleResult.scheduledForIso,
+        status: 'awaiting_confirmation',
+        triggerMsgKey: rawMessage?.key || null,
+        senderJid: senderJid || rawMessage?.key?.participant || null,
+        imageHash,
+        pendingFile: saved.filename,
+        pendingMimeType: resolvedMime,
+        platforms: initialPlatforms,
+        cloudinaryCleaned: false,
+      });
+
+      const prevCode = duplicatePost.code || String(duplicatePost.id).slice(0, 8);
+      const relAgo = formatRelativeAgo(duplicatePost.createdAt);
+      const warningText = `This exact flyer was already posted as ${prevCode} ${relAgo}. Reply yes to post it again, or #cancel to skip.`;
+
+      await safeReact(rawMessage?.key, '👀');
+      const sentPreview = await safeReplyWithKey(rawMessage, warningText);
+
+      const timeoutTimer = setTimeout(() => {
+        expireConfirmation(record.id).catch((err) => {
+          logger.warn('Confirmation expiry error', { error: safeErrorMessage(redact(err)) });
+        });
+      }, confirmTimeoutMin * 60_000);
+      if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+
+      pendingConfirmations.set(record.id, {
+        postId: record.id,
+        code: record.code,
+        triggerMsgKey: rawMessage?.key || null,
+        previewMsgId: sentPreview?.id || null,
+        timeoutTimer,
+        targetPlatforms: selectedPlatforms,
+        scheduleToken,
+        scheduledForIso: scheduleResult.scheduledForIso,
+        displayTime: scheduleResult.displayTime,
+        caption: finalCaption,
+        mimeType: resolvedMime,
+        confirming: false,
+        done: false,
+      });
+
+      return record;
+    }
 
     // TWO-STEP CONFIRMATION FLOW (when REQUIRE_CONFIRMATION=true and not "#post now")
     if (requireConfirmation && !skipConfirm) {
@@ -1196,6 +1357,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
         status: 'awaiting_confirmation',
         triggerMsgKey: rawMessage?.key || null,
         senderJid: senderJid || rawMessage?.key?.participant || null,
+        imageHash,
         pendingFile: saved.filename,
         pendingMimeType: resolvedMime,
         platforms: initialPlatforms,
@@ -1247,6 +1409,7 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
       status: isScheduled ? 'scheduled' : 'publishing',
       triggerMsgKey: rawMessage?.key || null,
       senderJid: senderJid || rawMessage?.key?.participant || null,
+      imageHash,
       platforms: initialPlatforms,
       cloudinaryCleaned: false,
     });
@@ -1432,12 +1595,18 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
     });
     if (post?.triggerMsgKey) {
       await safeReact(post.triggerMsgKey, resultReactionForStatus(result?.status));
+      const sentResId = await whatsapp.replyStatus(
+        post.triggerMsgKey,
+        formatPostResultsMessage(result?.platforms, result?.code)
+      );
+      trackResultMessage(sentResId, result?.id);
     }
   }
 
   async function markScheduledJobMissed(job) {
     if (!job?.postId) return;
-    await store.update(job.postId, {
+    const existing = await store.getById(job.postId);
+    const updated = await store.update(job.postId, {
       status: 'failed',
       pendingFile: null,
       pendingMimeType: null,
@@ -1448,6 +1617,40 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
         ])
       ),
     });
+
+    const targetKey = updated?.triggerMsgKey || existing?.triggerMsgKey || null;
+    if (targetKey) {
+      missedAlertsQueue.push({
+        code: updated?.code || existing?.code || String(job.postId).slice(0, 8),
+        triggerMsgKey: targetKey,
+      });
+      await flushMissedAlerts();
+    }
+  }
+
+  async function flushMissedAlerts() {
+    if (missedAlertsQueue.length === 0) return 0;
+    if (typeof whatsapp?.getState === 'function' && whatsapp.getState() !== 'connected') {
+      return 0;
+    }
+
+    let sent = 0;
+    while (missedAlertsQueue.length > 0) {
+      const alert = missedAlertsQueue.shift();
+      try {
+        await safeReact(alert.triggerMsgKey, '❌');
+        await whatsapp.replyStatus(
+          alert.triggerMsgKey,
+          `Post ${alert.code} was missed because the server was offline (>15 min overdue). Please reply #post to that flyer to send it again.`
+        );
+        sent += 1;
+      } catch (err) {
+        logger.warn('Failed to deliver missed-job WhatsApp alert', {
+          error: safeErrorMessage(redact(err)),
+        });
+      }
+    }
+    return sent;
   }
 
   async function deletePost(postIdOrCode, optionalPlatforms = null) {
@@ -1656,8 +1859,10 @@ export function createPipeline({ config, store, scheduler, whatsapp }) {
     cancelPost,
     reschedulePost,
     formatQueueReply,
+    formatStatusReply,
     runScheduledJob,
     markScheduledJobMissed,
+    flushMissedAlerts,
     executePublish,
     _pendingConfirmations: pendingConfirmations,
     _pendingDeletes: pendingDeletes,

@@ -2,9 +2,30 @@ import https from 'node:https';
 import { redact, safeErrorMessage } from '../logger.js';
 
 const REQUEST_TIMEOUT_MS = 25_000;
+const PERMALINK_TIMEOUT_MS = 10_000;
 const IG_MAX_CAPTION_LENGTH = 2_200;
 const POLL_INTERVAL_MS = 2_000;
 const POLL_MAX_DURATION_MS = 40_000;
+
+/** Soft-fail lookup for the published Instagram media permalink; never fails an already-published post. */
+async function fetchInstagramPermalink(mediaId, apiVersion, pageAccessToken) {
+  try {
+    const url =
+      `https://graph.facebook.com/${encodeURIComponent(apiVersion)}` +
+      `/${encodeURIComponent(mediaId)}?fields=permalink`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${pageAccessToken}` },
+      signal: AbortSignal.timeout(PERMALINK_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const link = typeof data?.permalink === 'string' ? data.permalink.trim() : '';
+    return link.startsWith('https://') ? link : null;
+  } catch {
+    return null;
+  }
+}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,11 +160,14 @@ export async function publishToInstagram({ imageUrl, caption = '', metaConfig })
       };
     }
 
+    const permalink = await fetchInstagramPermalink(publishData.id, apiVersion, pageAccessToken);
+
     return {
       ok: true,
       id: publishData.id,
       remoteId: publishData.id,
-      extra: {},
+      url: permalink,
+      extra: permalink ? { url: permalink } : {},
     };
   } catch (err) {
     return {

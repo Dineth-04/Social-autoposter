@@ -180,7 +180,7 @@ export function parseScheduleDirective({
   if (parsed.kind !== 'valid') {
     return {
       ok: false,
-      error: 'Invalid schedule time. Use #post or #post 8pm (supported: 8pm, 8:30pm, 20:30, 08:00).',
+      error: `Invalid time '${candidate}'. Try #post 8pm or #post 20:30.`,
     };
   }
 

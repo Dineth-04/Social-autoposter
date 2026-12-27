@@ -191,11 +191,17 @@ export async function publishToLinkedIn({
     }
 
     const remoteId = getHeaderCaseInsensitive(postRes.headers, 'x-restli-id');
+    const validUrn = typeof remoteId === 'string' && /^urn:li:(share|ugcPost):[A-Za-z0-9_-]+$/.test(remoteId);
+    const url = validUrn ? `https://www.linkedin.com/feed/update/${remoteId}/` : null;
     return {
       ok: true,
       id: remoteId,
       remoteId,
-      extra: { imageUrn },
+      url,
+      extra: {
+        imageUrn,
+        ...(url ? { url } : {}),
+      },
     };
   } catch (err) {
     return {

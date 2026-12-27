@@ -21,6 +21,7 @@
       </div>
       <div class="header-actions">
         <span id="last-updated" class="subtle">—</span>
+        <button id="export-csv-btn" class="btn btn-quiet" type="button">Export CSV</button>
         <button id="refresh-btn" class="btn btn-quiet" type="button">Refresh</button>
       </div>
     </div>
@@ -69,20 +70,44 @@
 
     <section class="section" aria-labelledby="posts-heading">
       <div class="section-head">
-        <h2 id="posts-heading" class="section-title">Posts</h2>
+        <div class="head-left">
+          <h2 id="posts-heading" class="section-title">Posts</h2>
+          <div class="segmented" role="group" aria-label="View mode">
+            <button id="view-list-btn" class="seg-btn active" type="button" aria-pressed="true">List</button>
+            <button id="view-calendar-btn" class="seg-btn" type="button" aria-pressed="false">Calendar</button>
+          </div>
+        </div>
         <span class="subtle">Auto-refresh 15s</span>
       </div>
 
-      <nav id="filter-chips" class="tabs" aria-label="Filter posts by status">
-        <button class="tab active" type="button" data-filter="all" aria-pressed="true">All</button>
-        <button class="tab" type="button" data-filter="completed" aria-pressed="false">Completed</button>
-        <button class="tab" type="button" data-filter="attention" aria-pressed="false">Partial / Failed</button>
-        <button class="tab" type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
-        <button class="tab" type="button" data-filter="closed" aria-pressed="false">Closed</button>
-      </nav>
+      <div id="list-view">
+        <nav id="filter-chips" class="tabs" aria-label="Filter posts by status">
+          <button class="tab active" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="tab" type="button" data-filter="completed" aria-pressed="false">Completed</button>
+          <button class="tab" type="button" data-filter="attention" aria-pressed="false">Partial / Failed</button>
+          <button class="tab" type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
+          <button class="tab" type="button" data-filter="closed" aria-pressed="false">Closed</button>
+        </nav>
 
-      <div id="posts-list" class="ledger">
-        <p class="empty">Loading posts…</p>
+        <div id="posts-list" class="ledger">
+          <p class="empty">Loading posts…</p>
+        </div>
+      </div>
+
+      <div id="calendar-view" class="hidden">
+        <div class="cal-toolbar">
+          <div class="segmented" role="group" aria-label="Calendar range">
+            <button id="cal-week-btn" class="seg-btn active" type="button" aria-pressed="true">Week</button>
+            <button id="cal-month-btn" class="seg-btn" type="button" aria-pressed="false">Month</button>
+          </div>
+          <div class="cal-nav">
+            <button id="cal-prev-btn" class="btn btn-quiet" type="button">Prev</button>
+            <span id="cal-range-label" class="cal-label"></span>
+            <button id="cal-next-btn" class="btn btn-quiet" type="button">Next</button>
+          </div>
+        </div>
+        <div id="calendar-grid" class="cal-grid"></div>
+        <div id="calendar-detail" class="cal-detail hidden" aria-live="polite"></div>
       </div>
     </section>
   </main>

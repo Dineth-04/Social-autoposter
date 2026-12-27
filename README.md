@@ -1,81 +1,100 @@
 # CSESS WhatsApp-to-Social-Media Auto-Poster
 
-A lightweight, privacy-first Node.js automation bot that turns a single approved WhatsApp group message into synchronized posts across **Facebook Page**, **Instagram Business**, **LinkedIn**, and a **WhatsApp Channel** — running 24/7 at **Rs. 0 cost** using only free tiers.
+A lightweight, privacy-first Node.js automation bot that turns a single approved WhatsApp group flyer into synchronized posts across **Facebook Page**, **Instagram Business**, **LinkedIn**, and a **WhatsApp Channel** — running 24/7 at **Rs. 0 cost** using only free tiers.
 
 ---
 
 ## How to Use (For Non-Technical PR Members)
 
-1. **Post now:** Send the flyer image (JPEG, PNG, or WebP, under 8 MB) in the approved WhatsApp group with a caption starting with `#post` (e.g., `#post Join us this Friday! 🚀 #CSESS`).
-2. **Schedule or preview (optional):** Put an `Asia/Colombo` time right after `#post` (e.g., `#post 8pm Join us this Friday!` or `#post 20:30`). Use `#preview` to test formatting and Instagram aspect-ratio fit without posting, or `skip:linkedin` / `only:fb,wa` to target specific platforms.
-3. **Follow the reactions & reply:** The bot reacts on your message (`⏳` working, `👀` awaiting confirmation, `✅` all done, `⚠️` partial, `❌` failed/cancelled) and replies with the short post code and per-platform status:
+1. **Drop the flyer with its caption:** Send the flyer image (HD Photo or lossless PNG/JPG **Document**, under 8 MB, with a non-empty caption) into the approved WhatsApp group. **Nothing happens yet**, so your team can review the flyer and caption first.
+2. **Reply to publish or schedule:** Reply directly to that flyer message with `#post` (publish immediately) or `#post @5pm` (schedule in `Asia/Colombo`). Because you reply to the flyer, its caption stays **100% untouched** — even captions starting with `5PM`, words like `soon`, or bottom `#hashtags`.
+3. **Follow the reaction & live links reply:** The bot reacts (`⏳` working, `👀` awaiting confirmation, `✅` all done, `⚠️` partial, `❌` failed/cancelled/missed) and replies with the short code and direct clickable links (including when scheduled posts go live):
    ```text
    Post Results (P-01):
-   ✅ Facebook
-   ✅ Instagram
+   ✅ Facebook: https://...
+   ✅ Instagram: https://...
    ⏭️ LinkedIn (skipped)
-   ✅ WhatsApp Channel
+   ✅ WhatsApp Channel: https://...
    ```
 
 > **Ready-to-pin WhatsApp group message:**
 > ```text
-> 📌 To publish a flyer to FB, IG, LinkedIn & Channel, send the image starting with: #post Your caption here
-> ⏰ Schedule in Sri Lanka time: #post 8pm Your caption | Preview safely: #preview Your caption | All commands: #help
+> 📌 Drop your flyer (HD or Document) with its caption, then reply to it with: #post (or #post @5pm)
+> 🔍 Dry-run: reply #preview | Bot status: #status | All commands: #help
 > ```
 
-### WhatsApp Commands Reference
+---
+
+## WhatsApp Commands Reference
+
+### Posting, Scheduling & Previewing *(reply to a flyer message)*
 
 | Command | Purpose |
 | :--- | :--- |
-| `#post <caption>` | Validate and publish (or ask for confirmation if `REQUIRE_CONFIRMATION=true`) |
-| `#post now <caption>` | Skip the two-step confirmation prompt and publish immediately |
-| `#post 8pm <caption>` | Schedule in `Asia/Colombo` (`8pm`, `8:30pm`, `20:30`, `08:00`) |
-| `#post skip:linkedin <caption>` | Skip listed platforms (`fb`, `ig`, `li`, `wa` / `channel`) |
-| `#post only:fb,wa <caption>` | Publish **only** to listed platforms (skips Cloudinary if neither FB nor IG is targeted) |
-| `#preview <caption>` | Dry-run check (dimensions, Instagram `4:5`–`1.91:1` padding note, cleaned caption — zero uploads) |
-| `#queue` | List pending confirmation & scheduled posts with short codes (`P-01`, `P-02`, ...) |
-| `#reschedule P-01 20:30` | Move a scheduled post (or reply `#reschedule 20:30` to the flyer) |
-| `#cancel P-01` | Cancel a pending/scheduled post and delete its temp flyer (or reply `#cancel`) |
-| `#retry P-01 [platform]` | Retry **only failed** platforms (respects `ADMIN_SENDERS`, never duplicates `ok` posts) |
-| `#edit P-01 <new caption>` | Edit Facebook & WhatsApp Channel caption (reports manual edit required on IG/LinkedIn) |
-| `#delete P-01 [platform]` | Two-step confirmed delete (`#delete confirm P-01`, `ADMIN_SENDERS` only if set) |
-| `#help` | Show plain-language command guide in the group |
+| `#post` | Publish immediately using the flyer's exact caption |
+| `#post @5pm` / `#post @20:30` / `#post at 8pm` | Schedule in `Asia/Colombo` (`8pm`, `8:30pm`, `20:30`, `08:00`) |
+| `#post now` | Skip the two-step confirmation step and publish immediately |
+| `#post force` | Override the SHA-256 duplicate-flyer warning |
+| `#post skip:linkedin` | Skip listed platforms (supports `fb`/`facebook`, `ig`/`instagram`, `li`/`linkedin`, `wa`/`whatsapp`/`channel`) |
+| `#post skip:fb,ig` | Skip multiple platforms at once |
+| `#post only:fb,wa` | Publish **only** to listed platforms (skips Cloudinary when neither FB nor IG is targeted) |
+| `#preview` / `#preview @5pm` | Dry-run preview (dimensions, Instagram `4:5`–`1.91:1` note, target platforms — zero uploads or posts) |
 
-*(When `REQUIRE_CONFIRMATION=true`, reply `yes` / `confirm` or react `👍` to publish; expires automatically after `CONFIRM_TIMEOUT_MIN` minutes.)*
+Flags can be combined in any order (for example: `#post @8pm skip:linkedin force`).
+
+### Queue, Status & Post Management *(standalone or reply)*
+
+| Command | Purpose |
+| :--- | :--- |
+| `#status` | Compact uptime, WhatsApp status, queue counts, and token health check (10s cooldown, no secrets) |
+| `#queue` | Numbered list of `awaiting_confirmation` and `scheduled` posts with short codes (`P-01`, `P-02`, ...) |
+| `#reschedule P-01 @20:30` | Move a scheduled post to a new `Asia/Colombo` time (or reply `#reschedule 20:30` to the flyer) |
+| `#cancel P-01` | Cancel a pending or scheduled post and delete its temp flyer (or reply `#cancel`) |
+| `#retry P-01` | Retry **only failed** platforms (never duplicates `ok` posts; respects `ADMIN_SENDERS` & `429` cooldown) |
+| `#retry P-01 linkedin` | Retry a single failed platform on a post |
+| `#edit P-01 <new caption>` | Edit Facebook & WhatsApp Channel caption (reports manual edit required on IG & LinkedIn) |
+| `#delete P-01` | Start two-step delete (`ADMIN_SENDERS` only when set) |
+| `#delete confirm P-01 [platform]` | Confirm deletion within 2 minutes (all live platforms, or one platform only) |
+| `#help` | Show the plain-language command guide in the group |
+
+*(When `REQUIRE_CONFIRMATION=true`, or when a duplicate flyer is detected, reply `yes` / `confirm` or react `👍` to proceed, or reply `#cancel` to abort before `CONFIRM_TIMEOUT_MIN` expires.)*
 
 ---
 
 ## Architecture Flow
 
 ```text
-PR Member sends image + "#post ..." (or "#preview ...") in TARGET_GROUP_ID
-  │
-  ▼
-1. Baileys v7.3.1 Listener (src/whatsapp.js)
+1. PR member drops flyer (HD Photo or lossless Document) + caption in TARGET_GROUP_ID
+   • Bot stays silent so the team can review first
+
+2. Approved member replies to that flyer with "#post" (or "#post @5pm" / "#preview")
+   ▼
+   Baileys v7.3.1 Listener (src/whatsapp.js)
    • Drops DMs, status broadcasts & other groups BEFORE logging or reading content
-   • Ignores bot's own messages, non-images & random chat not matching known commands
-   • Checks magic bytes (JPEG/PNG/WebP), 8 MB cap, cooldown & persisted dedup store
-   • Adds emoji reaction feedback (⏳ / 👀 / ✅ / ⚠️ / ❌)
-  │
-  ├──► If #preview: replies with dry-run summary & IG aspect-ratio check (no upload)
-  ├──► If REQUIRE_CONFIRMATION=true: saves to data/pending/ (chmod 0700), waits for yes / 👍
-  ├──► If scheduled (#post 8pm): saves flyer to data/pending/ & job to data/jobs.json
-  │
-  ▼
-2. Parallel Publisher Pipeline (src/pipeline.js) — Promise.allSettled()
-   ├─► Cloudinary (temp HTTPS sRGB JPEG padded to 4:5–1.91:1; only if FB or IG targeted)
-   │     ├─► Facebook Page (Meta Graph API v27.0) — captures post_id & photoId
-   │     └─► Instagram Business (2-step Media + Publish) — IPv4-forced DELETE
+   • Ignores bot's own messages, random chat & unsupported attachments
+   • Enforces mandatory non-empty caption, magic bytes (JPEG/PNG/WebP), 8 MB cap, cooldown & dedup
+   • Sends subtle emoji reactions (⏳ / 👀 / ✅ / ⚠️ / ❌) and friendly 1-line error hints (10s cooldown)
+   │
+   ├──► #preview: replies with dry-run summary & IG ratio check (no upload)
+   ├──► Duplicate SHA-256 within DUPLICATE_WINDOW_HOURS (unless "force"): waits for yes / 👍
+   ├──► REQUIRE_CONFIRMATION=true (unless "now"): saves to data/pending/, waits for yes / 👍
+   └──► Scheduled (@5pm): saves flyer to data/pending/ & job to data/jobs.json
+          • Missed ≤15 min on reboot: runs automatically + sends Post Results reply
+          • Missed >15 min on reboot: marked failed, temp file deleted + sends WhatsApp missed alert
+   ▼
+3. Parallel Publisher Pipeline (src/pipeline.js) — Promise.allSettled()
+   ├─► Cloudinary (keeps 100% original format/resolution; only if FB or IG targeted)
+   │     ├─► Facebook Page (Meta Graph API v27.0) — untouched original PNG/JPG + permalink lookup
+   │     └─► Instagram Business (2-step Media + Publish) — q_100 sRGB JPEG, blurred auto-pad if outside 4:5–1.91:1
    │     └─► finally: deleteTempFlyer(publicId) with CDN invalidation
-   ├─► LinkedIn Profile (REST Images + Posts API 202611, raw bytes) — captures x-restli-id URN
+   ├─► LinkedIn Profile (REST Images + Posts API 202611, raw bytes) — captures x-restli-id URN & URL
    └─► WhatsApp Channel (@newsletter) — captures message key & server_id for edit/delete
-  │
-  ▼
-3. Group Reply + Bounded Atomic History (data/posts.json, short codes P-01..P-N)
+   ▼
+4. Group Reply with Live Links + Bounded Atomic History (data/posts.json, P-01..P-N)
    • Local flyers retained ONLY while awaiting confirmation, scheduled, or needing retry
    • Auto-purged immediately on completion/cancel, or hourly past RETRY_CACHE_HOURS
-   • Proactive daily Token Health check (Meta /debug_token + 60-day LinkedIn countdown)
-   • Hardened localhost dashboard (127.0.0.1:3000, Basic Auth, filters, Retry/Cancel/Delete)
+   • Daily Token Health check (Meta /debug_token + 60-day LinkedIn countdown)
+   • Hardened localhost dashboard (127.0.0.1:3000): List & Calendar views, CSV export, Retry/Cancel/Delete
 ```
 
 ### Free Stack (Rs. 0 Total Cost)
@@ -91,15 +110,24 @@ PR Member sends image + "#post ..." (or "#preview ...") in TARGET_GROUP_ID
 
 ---
 
+## Image Quality Tips
+
+- **Send flyers as a WhatsApp Document** (or toggle `HD`) so WhatsApp never shrinks them before the bot receives them.
+- **Facebook & LinkedIn** receive your **100% original untouched file** (lossless PNG stays PNG for crisp text; avoid WebP on LinkedIn).
+- **Instagram** requires JPEG (`q_100` sRGB JPEG delivered via Cloudinary).
+- **Best universal aspect ratios:** **`1:1` (`1080×1080` or `1200×1200`)** or **`4:5` (`1080×1350`)** — zero padding, zero blur, zero borders on all 4 platforms.
+
+---
+
 ## Security & Privacy Features
 
 - **Spare SIM isolation:** Dedicated spare WhatsApp number linked as a companion device (`auth_info_baileys/`, `chmod 0700`).
 - **Target-group-only filter:** Messages are checked against `TARGET_GROUP_ID` **before** logging, storing, or reading any content. DMs, status updates, and other groups are silently discarded.
 - **Role separation:** Optional `ALLOWED_SENDERS` (who can post) and `ADMIN_SENDERS` (who can run `#retry` / `#delete` and receive private token-expiry alerts).
 - **Safe deletion & retries:** Two-step `#delete confirm` guard, concurrency lock preventing double retries, HTTP `429` cooldown protection, and IPv4-forced Instagram `DELETE`.
-- **No media left behind:** Flyers are validated in memory (`file-type` magic-byte check, max `8 MB`), uploaded to Cloudinary with a random UUID `public_id`, and deleted inside `finally`. Local retry/scheduled flyers live in `data/pending/` (`chmod 0700`) and auto-purge after `RETRY_CACHE_HOURS`.
+- **No media left behind:** Flyers validated in memory (`file-type` magic bytes, max `8 MB`), uploaded to Cloudinary with a random UUID `public_id`, and deleted inside `finally`. Local retry/scheduled flyers live in `data/pending/` (`chmod 0700`) and auto-purge after `RETRY_CACHE_HOURS`.
 - **Secret & PII redaction:** Baileys uses `pino({ level: 'silent' })`. All logs, alerts, API responses, and WhatsApp replies pass through `logger.redact()` (stripping `Bearer` tokens, `access_token`, `api_secret`, `app_secret`, media keys, and phone numbers).
-- **Hardened local dashboard:** Binds to `127.0.0.1`, timing-safe Basic Auth (`crypto.timingSafeEqual`), strict Helmet CSP, rate limits (`60/min` API, `10/min` retry/delete/cancel), UUID validation, Token Health banner, status filter chips, and zero `innerHTML`.
+- **Hardened local dashboard:** Binds to `127.0.0.1`, timing-safe Basic Auth (`crypto.timingSafeEqual`), strict Helmet CSP, rate limits (`60/min` API, `10/min` retry/delete/cancel), UUID validation, HTTPS-only links (`rel="noopener noreferrer"`), formula-safe CSV export, pure-DOM Calendar view, and zero `innerHTML`.
 - **Zero secrets in repo:** `.env`, `auth_info_baileys/`, `data/`, `logs/`, and `Meta.txt` are excluded by `.gitignore`.
 
 ---
@@ -116,10 +144,11 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Optional workflow & health settings in `.env`:
+Optional settings in `.env`:
 - `REQUIRE_CONFIRMATION=false` (set `true` to require `yes` / `👍` before publishing)
-- `CONFIRM_TIMEOUT_MIN=5`, `RETRY_CACHE_HOURS=24`, `TOKEN_WARN_DAYS=7`
+- `CONFIRM_TIMEOUT_MIN=5`, `RETRY_CACHE_HOURS=24`, `DUPLICATE_WINDOW_HOURS=24` (`0` disables), `TOKEN_WARN_DAYS=7`
 - `ADMIN_SENDERS=` (comma-separated JIDs allowed for `#retry` / `#delete` and token alerts)
+- `WA_CHANNEL_PUBLIC_URL=` (optional HTTPS channel base URL for clickable WA Channel links)
 - `LINKEDIN_TOKEN_ISSUED_AT=` (`YYYY-MM-DD`, tracks 60-day expiry countdown)
 - `META_APP_ID=` & `META_APP_SECRET=` (enables Meta `/debug_token` health checks)
 
@@ -140,6 +169,7 @@ node scripts/list-chats.js
 npm run check
 node scripts/security-check.js
 node scripts/test-features.js
+node scripts/test-qol.js
 
 # Optional live standalone service checks (uses a local sample JPEG)
 node scripts/test-wa-channel.js sample.jpg
@@ -164,9 +194,11 @@ node scripts/test-linkedin.js sample.jpg
 
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
-| `401` / `Token expired or unauthorized` on Meta or LinkedIn | Expired access token or wrong `LINKEDIN_PERSON_URN` | Refresh token in `.env`. For LinkedIn, verify `LINKEDIN_PERSON_URN` matches `urn:li:person:<sub>` from `GET /v2/userinfo`. |
+| Bot ignores image sent with `#post` inside caption | Bot uses reply-only workflow | Send the flyer with its normal caption first, then reply `#post` (or `#post @5pm`) to it. |
+| `Caption is required` reply | Flyer has no caption attached | Resend the flyer with a caption, then reply `#post`. |
+| `LinkedIn daily share limit reached` | LinkedIn's rolling 24h API quota hit | Wait ~24 hours or use `#post skip:linkedin` while testing. |
+| `401` / `Token expired or unauthorized` | Expired token or wrong `LINKEDIN_PERSON_URN` | Refresh token in `.env`. For LinkedIn, verify `LINKEDIN_PERSON_URN` matches `urn:li:person:<sub>` from `GET /v2/userinfo`. |
 | Instagram delete fails mentioning `instagram_manage_contents` | Token lacks delete permission scope | Enable `instagram_manage_contents` in Meta App settings and regenerate `META_PAGE_ACCESS_TOKEN`. |
-| Instagram rejects image / aspect ratio error | Unsupported format, >8 MB, or ratio outside `4:5`–`1.91:1` | Send JPEG, PNG, or WebP under `8 MB`. Run `#preview` first to check padding; Cloudinary auto-pads tall/wide flyers. |
-| WhatsApp stops responding after ~14 days | Companion device expired because the spare SIM phone was offline | Open WhatsApp on the spare SIM phone at least once every 14 days, or re-link with `node scripts/link-whatsapp.js --relink`. |
-| Duplicate test post ignored silently | Same message ID is cached in `data/seen-messages.json` | Send a fresh message in WhatsApp instead of replaying the same message ID. |
-| Judge / evaluator number cannot trigger `#post` | Sender is not listed in `ALLOWED_SENDERS` | Leave `ALLOWED_SENDERS=` empty in `.env` during live evaluation so any member in `TARGET_GROUP_ID` can trigger `#post`, then restart. |
+| Side blur/padding on Instagram | Flyer ratio is outside `4:5`–`1.91:1` (e.g. `3:4` or `9:16`) | Export flyers at `1:1` (`1080×1080`) or `4:5` (`1080×1350`) for zero padding on every platform. |
+| WhatsApp stops responding after ~14 days | Companion device expired (spare phone offline) | Open WhatsApp on the spare SIM phone at least once every 14 days, or re-link with `node scripts/link-whatsapp.js --relink`. |
+| Judge / evaluator number cannot trigger `#post` | Sender missing from `ALLOWED_SENDERS` | Leave `ALLOWED_SENDERS=` empty in `.env` during live evaluation, then restart. |

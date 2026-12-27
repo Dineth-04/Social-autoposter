@@ -17,6 +17,7 @@ import {
   createCooldownLimiter,
   createPersistentDeduplicationStore,
   computeContentHash,
+  isSafeHttpsUrl,
   DEFAULT_MAX_IMAGE_BYTES,
   DEFAULT_HOURLY_POST_LIMIT,
 } from './security.js';
@@ -33,6 +34,7 @@ const KNOWN_TEXT_COMMANDS = new Set([
   '#retry',
   '#delete',
   '#edit',
+  '#status',
   '#help',
 ]);
 
@@ -99,6 +101,7 @@ export function createWhatsAppClient({
   onConfirmationReply,
   onConfirmationReaction,
   onTextCommand,
+  onConnected,
 }) {
   let socket = null;
   let connectionState = 'disconnected';
@@ -117,6 +120,53 @@ export function createWhatsAppClient({
     100,
     DEFAULT_HOURLY_POST_LIMIT
   );
+  // 10s per-command hint cooldown so repeated typos do not flood the group
+  const hintLimiter = createCooldownLimiter(10_000, 50, 120);
+
+  async function sendHintOnce(hintKey, msg, text) {
+    const rate = hintLimiter.checkAndMark(hintKey);
+    if (!rate.allowed) return false;
+    await replyStatus(msg, text);
+    return true;
+  }
+
+  function extractUnsupportedAttachmentCaption(rawMessage) {
+    if (!rawMessage || typeof rawMessage !== 'object') return null;
+    const inner =
+      rawMessage.ephemeralMessage?.message ||
+      rawMessage.viewOnceMessage?.message ||
+      rawMessage.viewOnceMessageV2?.message ||
+      rawMessage;
+    const candidates = [
+      inner.videoMessage?.caption,
+      inner.documentWithCaptionMessage?.message?.documentMessage?.caption,
+      inner.documentMessage?.caption,
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim()) return c;
+    }
+    if (inner.stickerMessage || inner.audioMessage) return '';
+    return null;
+  }
+
+  function buildQuotedImageMessage(msg) {
+    const ctx =
+      msg?.message?.extendedTextMessage?.contextInfo ||
+      null;
+    const quoted = ctx?.quotedMessage;
+    if (!quoted) return null;
+    const quotedImg = unwrapImageMessage(quoted);
+    if (!quotedImg) return null;
+    return {
+      key: {
+        remoteJid: ctx.remoteJid || msg?.key?.remoteJid,
+        id: ctx.stanzaId,
+        participant: ctx.participant,
+      },
+      message: quoted,
+      _imageNode: quotedImg,
+    };
+  }
 
   // Tracks newsletter server_id values delivered on CB:ack frames (bounded FIFO)
   const newsletterServerIds = new Map();
@@ -280,16 +330,26 @@ export function createWhatsAppClient({
         ? String(immediateServerId)
         : await waitForNewsletterServerId(sentId, 3000);
 
+      const basePublicUrl = String(whatsappConfig.publicChannelUrl || '')
+        .trim()
+        .replace(/\/+$/, '');
+      const url =
+        serverId && isSafeHttpsUrl(basePublicUrl)
+          ? `${basePublicUrl}/${encodeURIComponent(serverId)}`
+          : null;
+
       return {
         platform: 'whatsapp',
         id: sentId,
         remoteId: sentId,
+        url,
         extra: {
           key: {
             id: sentId,
             remoteJid: sentRemoteJid,
           },
           server_id: serverId || null,
+          ...(url ? { url } : {}),
         },
         status: 'published',
       };
@@ -407,22 +467,94 @@ export function createWhatsAppClient({
       return;
     }
 
-    // Require an actual imageMessage first; if absent, check ONLY confirmation replies
-    // ("yes", "confirm", "cancel", "#cancel") or known bot text commands.
-    // Random group chat is silently ignored with zero logging or replies.
-    const imageMessage = unwrapImageMessage(msg?.message);
-    if (!imageMessage) {
-      const plainText =
-        msg?.message?.extendedTextMessage?.text ||
-        msg?.message?.conversation ||
-        '';
-      const trimmed = plainText.trim();
-      if (!trimmed) return;
+    // Reply-only workflow for #post and #preview:
+    // 1. PR member sends the flyer (photo/HD/document) with its normal caption -> bot stays silent.
+    // 2. Anyone replies to that flyer with "#post", "#post @5pm", "#post skip:linkedin", "#preview", etc.
+    const directMedia = unwrapImageMessage(msg?.message);
+    if (directMedia) {
+      const directCap = typeof directMedia.caption === 'string' ? directMedia.caption : '';
+      if (/^\s*#(post|preview)(?:\s+|$)/i.test(directCap)) {
+        const cmdWord = directCap.trim().split(/\s+/)[0].toLowerCase();
+        await sendHintOnce(
+          `replyonly:${cmdWord}`,
+          msg,
+          `Send the flyer with its normal caption first, then reply to it with ${cmdWord} (or ${cmdWord} @5pm).`
+        );
+      }
+      return;
+    }
 
-      const lower = trimmed.toLowerCase();
-      const quotedMsgId =
-        msg?.message?.extendedTextMessage?.contextInfo?.stanzaId || null;
+    // Check if an unsupported attachment (video, non-image document) carries #post/#preview
+    const unsupportedCaption = extractUnsupportedAttachmentCaption(msg?.message);
+    if (typeof unsupportedCaption === 'string' && /^\s*#(post|preview)(?:\s+|$)/i.test(unsupportedCaption)) {
+      const cmdWord = unsupportedCaption.trim().split(/\s+/)[0].toLowerCase();
+      await reactStatus(msg.key, '❌');
+      await sendHintOnce(`unsupported:${cmdWord}`, msg, 'Only JPG, PNG, or WebP flyer images are supported right now.');
+      return;
+    }
 
+    const plainText =
+      msg?.message?.extendedTextMessage?.text ||
+      msg?.message?.conversation ||
+      '';
+    const trimmed = plainText.trim();
+    if (!trimmed) return;
+
+    const lower = trimmed.toLowerCase();
+    const quotedMsgId =
+      msg?.message?.extendedTextMessage?.contextInfo?.stanzaId || null;
+
+    let imageMessage = null;
+    let downloadTargetMsg = null;
+    let parsedCommand = null;
+    let finalFlyerCaption = '';
+
+    if (/^#(post|preview)(?:\s+|$)/i.test(trimmed)) {
+      const quotedImgWrapper = buildQuotedImageMessage(msg);
+      if (!quotedImgWrapper) {
+        const cmdWord = trimmed.split(/\s+/)[0].toLowerCase();
+        await sendHintOnce(
+          `noimg:${cmdWord}`,
+          msg,
+          `Reply ${cmdWord} (or ${cmdWord} @5pm) to a flyer image already in the group.`
+        );
+        return;
+      }
+
+      parsedCommand = extractPostCommand(trimmed);
+      if (parsedCommand.error) {
+        await reactStatus(msg.key, '❌');
+        await sendHintOnce(`flag:${parsedCommand.command}`, msg, parsedCommand.error);
+        return;
+      }
+
+      // Reject unexpected stray tokens on the reply command (e.g. "#post @25pm" or "#post soon")
+      if (!parsedCommand.scheduleToken && parsedCommand.caption) {
+        const badToken = parsedCommand.caption.split(/\s+/)[0].replace(/^@/, '');
+        await reactStatus(msg.key, '❌');
+        await sendHintOnce(
+          `badtime:${parsedCommand.command}`,
+          msg,
+          `Invalid time or option '${badToken}'. Try #post, #post @5pm, or #post skip:linkedin.`
+        );
+        return;
+      }
+
+      imageMessage = quotedImgWrapper._imageNode;
+      downloadTargetMsg = { key: quotedImgWrapper.key, message: quotedImgWrapper.message };
+      finalFlyerCaption = typeof imageMessage.caption === 'string' ? imageMessage.caption.trim() : '';
+
+      // Require a non-empty caption on the original flyer before downloading media
+      if (!finalFlyerCaption) {
+        await reactStatus(msg.key, '❌');
+        await sendHintOnce(
+          `nocaption:${parsedCommand.command}`,
+          msg,
+          'Caption is required. Send the flyer with its caption attached, then reply #post to it.'
+        );
+        return;
+      }
+    } else {
       // Direct confirmation replies (yes / confirm / cancel / #cancel without args)
       if (
         (lower === 'yes' || lower === 'confirm' || lower === 'cancel' || lower === '#cancel') &&
@@ -437,7 +569,7 @@ export function createWhatsAppClient({
         if (handled) return;
       }
 
-      // Known bot text commands (#queue, #reschedule, #cancel, #retry, #delete, #edit, #help, etc.)
+      // Known bot text commands (#queue, #reschedule, #cancel, #retry, #delete, #edit, #status, #help)
       const firstTokenMatch = trimmed.match(/^(#[a-z]+)(?:\s+([\s\S]*))?$/i);
       if (firstTokenMatch) {
         const cmd = firstTokenMatch[1].toLowerCase();
@@ -455,21 +587,7 @@ export function createWhatsAppClient({
       return;
     }
 
-    // Caption must start with "#post" or "#preview" (case-insensitive). Random images ignored silently.
-    const rawCaption = typeof imageMessage.caption === 'string' ? imageMessage.caption : '';
-    const parsedCommand = extractPostCommand(rawCaption);
-    if (!parsedCommand.isCommand) {
-      return;
-    }
-
-    // Reject unknown platform flags (e.g. skip:tiktok) politely BEFORE downloading media
-    if (parsedCommand.error) {
-      await reactStatus(msg.key, '❌');
-      await replyStatus(msg, `Rejected: ${parsedCommand.error}`);
-      return;
-    }
-
-    // Deduplication check by message ID before downloading media to save RAM/bandwidth.
+    // Deduplication check by reply message ID before downloading media to save RAM/bandwidth.
     if (messageId && seenStore.has(messageId)) {
       return;
     }
@@ -493,9 +611,13 @@ export function createWhatsAppClient({
     // Pre-download size guard so oversized image documents never waste RAM
     const declaredLen = Number(imageMessage.fileLength || 0);
     if (declaredLen > 0 && declaredLen > maxImageBytes) {
-      const maxMb = (maxImageBytes / (1024 * 1024)).toFixed(1);
+      const maxMb = Math.round(maxImageBytes / (1024 * 1024));
       await reactStatus(msg.key, '❌');
-      await replyStatus(msg, `Rejected: Image exceeds maximum allowed size of ${maxMb} MB.`);
+      await sendHintOnce(
+        `size:${parsedCommand.command}`,
+        msg,
+        `That flyer is over ${maxMb} MB. Please compress it and resend with its caption.`
+      );
       return;
     }
 
@@ -505,7 +627,7 @@ export function createWhatsAppClient({
     let imageBuffer;
     try {
       imageBuffer = await downloadMediaMessage(
-        msg,
+        downloadTargetMsg,
         'buffer',
         {},
         { logger: silentPino, reuploadRequest: socket.updateMediaMessage }
@@ -523,13 +645,27 @@ export function createWhatsAppClient({
       mediaMeta = await validateImageBuffer(imageBuffer, maxImageBytes);
     } catch (err) {
       await reactStatus(msg.key, '❌');
-      await replyStatus(msg, `Rejected: ${safeErrorMessage(err)}`);
+      const errText = safeErrorMessage(err);
+      if (/exceeds maximum allowed size/i.test(errText)) {
+        const maxMb = Math.round(maxImageBytes / (1024 * 1024));
+        await sendHintOnce(
+          `size:${parsedCommand.command}`,
+          msg,
+          `That flyer is over ${maxMb} MB. Please compress it and resend with its caption.`
+        );
+      } else {
+        await sendHintOnce(
+          `format:${parsedCommand.command}`,
+          msg,
+          'Only JPG, PNG, or WebP flyer images are supported right now.'
+        );
+      }
       return;
     }
 
     // Persist deduplication key ONLY for real #post commands (not dry-run #preview).
     if (parsedCommand.command === 'post') {
-      const dedupKey = messageId || computeContentHash(imageBuffer, parsedCommand.caption);
+      const dedupKey = messageId || computeContentHash(imageBuffer, finalFlyerCaption);
       const added = await seenStore.add(dedupKey);
       if (!added) {
         return;
@@ -547,9 +683,10 @@ export function createWhatsAppClient({
         mediaMeta,
         command: parsedCommand.command,
         skipConfirm: parsedCommand.skipConfirm,
+        force: parsedCommand.force,
         targetPlatforms: parsedCommand.targetPlatforms,
         scheduleToken: parsedCommand.scheduleToken,
-        caption: parsedCommand.caption,
+        caption: finalFlyerCaption,
       });
     }
   }
@@ -603,6 +740,11 @@ export function createWhatsAppClient({
       if (connection === 'open') {
         connectionState = 'connected';
         logger.info('WhatsApp client connected');
+        if (typeof onConnected === 'function') {
+          Promise.resolve(onConnected()).catch((err) => {
+            logger.warn('onConnected callback failed', { error: safeErrorMessage(err) });
+          });
+        }
       } else if (connection === 'close') {
         connectionState = 'disconnected';
         const statusCode = lastDisconnect?.error?.output?.statusCode;

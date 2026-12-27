@@ -31,6 +31,27 @@ const PROTECTED_CACHE_STATUSES = new Set([
   'scheduled',
 ]);
 
+const DUPLICATE_ELIGIBLE_STATUSES = new Set([
+  'completed',
+  'partial',
+  'scheduled',
+  'awaiting_confirmation',
+]);
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function sanitizeHttpsUrl(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('https://')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Atomically writes JSON data to disk by writing to "<filePath>.tmp", syncing,
  * and renaming into place so crashes never corrupt JSON state.
@@ -148,10 +169,19 @@ function normalizePlatformEntry(entry) {
       ? entry.lastAttemptAt
       : null;
 
+  const extra = sanitizeExtra(entry?.extra);
+  const url = sanitizeHttpsUrl(entry?.url ?? extra?.url);
+  if (url) {
+    extra.url = url;
+  } else {
+    delete extra.url;
+  }
+
   return {
     status,
     remoteId,
-    extra: sanitizeExtra(entry?.extra),
+    url,
+    extra,
     error,
     attempts,
     lastAttemptAt,
@@ -281,6 +311,10 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
       captionPreview: rec.captionPreview || '',
       triggerMsgKey: sanitizeTriggerMsgKey(rec.triggerMsgKey),
       senderHash: typeof rec.senderHash === 'string' && rec.senderHash ? rec.senderHash : null,
+      imageHash:
+        typeof rec.imageHash === 'string' && SHA256_HEX_RE.test(rec.imageHash)
+          ? rec.imageHash.toLowerCase()
+          : null,
       pendingFile:
         typeof rec.pendingFile === 'string' && rec.pendingFile
           ? path.basename(rec.pendingFile)
@@ -399,6 +433,25 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
       return found ? cloneRecord(found) : null;
     },
 
+    async findRecentByImageHash(imageHash, windowHours = 24, nowMs = Date.now()) {
+      await ensureLoaded();
+      if (!windowHours || windowHours <= 0) return null;
+      if (typeof imageHash !== 'string' || !SHA256_HEX_RE.test(imageHash)) return null;
+      const normalized = imageHash.toLowerCase();
+      const cutoffMs = nowMs - windowHours * 60 * 60 * 1000;
+
+      for (const rec of posts) {
+        if (!rec.imageHash || rec.imageHash.toLowerCase() !== normalized) continue;
+        const cloned = cloneRecord(rec);
+        if (!DUPLICATE_ELIGIBLE_STATUSES.has(cloned.status)) continue;
+        const ts = new Date(cloned.createdAt).getTime();
+        if (Number.isFinite(ts) && ts >= cutoffMs) {
+          return cloned;
+        }
+      }
+      return null;
+    },
+
     async create({
       id = crypto.randomUUID(),
       code = null,
@@ -408,6 +461,7 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
       triggerMsgKey = null,
       senderJid = null,
       senderHash = null,
+      imageHash = null,
       pendingFile = null,
       pendingMimeType = null,
       platforms = {},
@@ -431,6 +485,10 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
         captionPreview: sanitizePreview(caption),
         triggerMsgKey: sanitizeTriggerMsgKey(triggerMsgKey),
         senderHash: senderHash || hashSenderJid(senderJid),
+        imageHash:
+          typeof imageHash === 'string' && SHA256_HEX_RE.test(imageHash)
+            ? imageHash.toLowerCase()
+            : null,
         pendingFile: pendingFile ? path.basename(String(pendingFile)) : null,
         pendingMimeType: pendingMimeType ? String(pendingMimeType) : null,
         platforms: cleanPlatforms,
@@ -507,6 +565,12 @@ export function createPostStore(filePath, { maxPosts = MAX_POST_HISTORY } = {}) 
             : patch.senderJid !== undefined
               ? hashSenderJid(patch.senderJid)
               : current.senderHash || null,
+        imageHash:
+          patch.imageHash !== undefined
+            ? typeof patch.imageHash === 'string' && SHA256_HEX_RE.test(patch.imageHash)
+              ? patch.imageHash.toLowerCase()
+              : null
+            : current.imageHash || null,
         pendingFile:
           patch.pendingFile !== undefined
             ? patch.pendingFile

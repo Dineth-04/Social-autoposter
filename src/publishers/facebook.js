@@ -2,7 +2,28 @@ import { redact, safeErrorMessage } from '../logger.js';
 
 const REQUEST_TIMEOUT_MS = 25_000;
 const PUBLISH_TIMEOUT_MS = 60_000;
+const PERMALINK_TIMEOUT_MS = 10_000;
 const FB_MAX_CAPTION_LENGTH = 63_206;
+
+/** Soft-fail lookup for the published post permalink; never flips a succeeded post to failed. */
+async function fetchFacebookPermalink(postId, apiVersion, pageAccessToken) {
+  try {
+    const url =
+      `https://graph.facebook.com/${encodeURIComponent(apiVersion)}` +
+      `/${encodeURIComponent(postId)}?fields=permalink_url`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${pageAccessToken}` },
+      signal: AbortSignal.timeout(PERMALINK_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const link = typeof data?.permalink_url === 'string' ? data.permalink_url.trim() : '';
+    return link.startsWith('https://') ? link : null;
+  } catch {
+    return null;
+  }
+}
 
 function truncateCaption(text, maxLen) {
   if (typeof text !== 'string') return '';
@@ -72,11 +93,18 @@ export async function publishToFacebook({ imageUrl, caption = '', metaConfig }) 
       };
     }
 
+    const permalink = await fetchFacebookPermalink(remoteId, apiVersion, pageAccessToken);
+    const extra = {
+      ...(photoId ? { photoId } : {}),
+      ...(permalink ? { url: permalink } : {}),
+    };
+
     return {
       ok: true,
       id: remoteId,
       remoteId,
-      extra: photoId ? { photoId } : {},
+      url: permalink,
+      extra,
     };
   } catch (err) {
     return {

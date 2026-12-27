@@ -5,10 +5,10 @@ import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import { config } from './config.js';
 import { logger, safeErrorMessage } from './logger.js';
-import { verifyBasicAuthHeader } from './security.js';
+import { verifyBasicAuthHeader, isSafeHttpsUrl } from './security.js';
 import { configureCloudinary } from './cloudinary.js';
 import { createPostStore } from './store.js';
-import { createScheduler } from './scheduler.js';
+import { createScheduler, formatColomboDateTime } from './scheduler.js';
 import { createWhatsAppClient } from './whatsapp.js';
 import { createPipeline } from './pipeline.js';
 import { createTokenHealthMonitor } from './tokenHealth.js';
@@ -51,10 +51,31 @@ function makeBasicAuthMiddleware(dashboardConfig) {
   };
 }
 
+const CSV_FORMULA_PREFIX_RE = /^[\t\r=+\-@]/;
+
+/**
+ * Neutralizes CSV formula injection (prefixing cells starting with =,+,-,@,tab,CR with ')
+ * before applying RFC 4180 double-quote escaping.
+ */
+export function escapeCsvCell(value) {
+  let str = value === null || value === undefined ? '' : String(value);
+  const trimmedStart = str.replace(/^ +/, '');
+  if (str.length > 0 && (CSV_FORMULA_PREFIX_RE.test(str) || CSV_FORMULA_PREFIX_RE.test(trimmedStart))) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 function sanitizePlatformForApi(entry) {
+  const rawUrl = entry?.url ?? entry?.extra?.url ?? null;
+  const safeUrl = isSafeHttpsUrl(rawUrl) ? rawUrl.trim() : null;
   return {
     status: entry?.status || 'pending',
     remoteId: entry?.remoteId || null,
+    url: safeUrl,
     extra: entry?.extra && typeof entry.extra === 'object' ? entry.extra : {},
     error: entry?.error ?? entry?.reason ?? null,
     attempts: Number.isInteger(entry?.attempts) ? entry.attempts : 0,
@@ -197,6 +218,59 @@ export function createApp({
     try {
       const posts = await store.list();
       res.json({ posts: posts.map(sanitizePostForApi) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/posts/export.csv', async (_req, res, next) => {
+    try {
+      const posts = await store.list();
+      const headers = [
+        'Date (Asia/Colombo)',
+        'Short Code',
+        'Status',
+        'Scheduled For',
+        'Caption Snippet',
+        'Facebook',
+        'Instagram',
+        'LinkedIn',
+        'WhatsApp Channel',
+        'Links',
+      ];
+      const rows = [headers.map(escapeCsvCell).join(',')];
+      for (const raw of posts) {
+        const post = sanitizePostForApi(raw);
+        const colomboDate = post.createdAt ? formatColomboDateTime(post.createdAt) : '';
+        const scheduledStr = post.scheduledFor ? formatColomboDateTime(post.scheduledFor) : '';
+        const links = [
+          post.platforms.facebook.url,
+          post.platforms.instagram.url,
+          post.platforms.linkedin.url,
+          post.platforms.whatsapp.url,
+        ].filter(Boolean).join(' | ');
+        rows.push(
+          [
+            colomboDate,
+            post.code || post.id.slice(0, 8),
+            post.status,
+            scheduledStr,
+            String(post.captionPreview || '').slice(0, 140),
+            post.platforms.facebook.status,
+            post.platforms.instagram.status,
+            post.platforms.linkedin.status,
+            post.platforms.whatsapp.status,
+            links,
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="csess-posts.csv"');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(rows.join('\r\n'));
     } catch (err) {
       next(err);
     }
@@ -386,10 +460,15 @@ async function main() {
         await pipeline.handleTextCommand(payload);
       }
     },
+    onConnected: async () => {
+      if (pipeline) {
+        await pipeline.flushMissedAlerts();
+      }
+    },
   });
 
-  pipeline = createPipeline({ config, store, scheduler, whatsapp });
   const tokenHealth = createTokenHealthMonitor({ config, whatsapp });
+  pipeline = createPipeline({ config, store, scheduler, whatsapp, tokenHealth });
   const app = createApp({ store, scheduler, whatsapp, pipeline, tokenHealth });
 
   const bindHost = config.dashboard.host || '127.0.0.1';
